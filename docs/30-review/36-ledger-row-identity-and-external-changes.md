@@ -229,7 +229,7 @@ record_id 只在"当次运行内"使用
 
 | 外部改动 | 会不会断 | 依据 |
 |---|---|---|
-| **审批定义改名** | ⚠️ **会拒绝启动**（fail closed，不是静默出错） | 订阅与事件路由都按 **approval_code**（`cmd/serve/main.go:271`、`:435`、`roleFor` `:496-504`），改名不影响；但启动会拿 `name_expect` 硬校验：`if !strings.Contains(def.ApprovalName, a.NameExpect) → os.Exit(1)`（`cmd/serve/main.go:258-262`）。改完名要同步改 `config.yml` 的 `name_expect`（或清空） |
+| **审批定义改名** | ⚠️ **会拒绝启动**（fail closed，不是静默出错）→ 2026-09-29 **真的发生了，见 §7** | 订阅与事件路由都按 **approval_code**（`cmd/serve/main.go:271`、`:435`、`roleFor` `:496-504`），改名不影响；但启动会拿 `name_expect` 硬校验：`if !strings.Contains(def.ApprovalName, a.NameExpect) → os.Exit(1)`（`cmd/serve/main.go:258-262`）。改完名要同步改 `config.yml` 的 `name_expect`（或清空） |
 | **多维表格文档（base）改名** | ✅ 不影响 | 全程按 `app_token` 寻址（`config.yml` 的 `bases.*.app_token`） |
 | **数据表改名** | ✅ 不影响 | 全程按 `table_id`（`tbl…`）寻址（`config.Table()`，`internal/config/dict.go:351-357`）。**注意**：人对人沟通/命令行里写"表名"的地方（如 `cmd/export -table 报销整合`）要人跟着改 |
 | **视图改名** | ✅ 不影响 | 程序用 `view_id`；只有"人在命令行里写视图名"的场景受影响 |
@@ -317,6 +317,44 @@ if json.Unmarshal(raw, &f) == nil { return &f }   // "null" 也能解成功，f 
 - **选项文字**：认行若用文字口径（如 `人工审核=通过`）会随选项改名失配；
 - **record_id**：本次事故的根因，提案未落地前仍然脆弱。
 
+## 7. 2026-09-29 15:49：审批改名真的把服务拦在启动之外
+
+§4 里那条"审批改名 → 拒绝启动"原本只是**预警**，当天就真的发生了。
+
+**时间线**
+
+| 时间 | 事件 |
+|---|---|
+| 09-29 07:00 | 服务启动，采购审批当时还叫「**采购审批 - 27Test**」（当日日志 `审批定义 : [purchase] 采购审批 - 27Test (ACTIVE)`） |
+| 07:00 – 15:49 之间 | 有人把它改名为「**27-采购审批**」 |
+| 09-29 15:49 | 推送「项目组」改动并重启（`push-to-robot.sh` → `serve-ctl.sh restart`）→ **拒绝启动** |
+
+```
+审批定义  : [purchase] 27-采购审批  (ACTIVE)
+✗ 拒绝启动：角色 purchase 期望名称含 "采购审批 - 27Test"，实际是 "27-采购审批"
+```
+
+**影响**：服务处于**停机**状态（重启失败不会回退到旧进程），事件与补漏都停摆，直到配置改好。
+另两个角色（`27发票收集` / `27-流水登记`）名字未变，校验通过。
+
+**处置**：把 `config.yml` 里 `feishu.approvals[purchase].name_expect` 改成 `"27-采购审批"`（改前备份
+`config.yml.bak-rename-<时间戳>`），重启成功，三个审批定义均处于订阅状态、长连接正常。
+
+**结论与待拍板**
+
+1. 改名**不影响**订阅与事件路由（都按 `approval_code` 走），只影响**启动时**的名称自检；
+2. 但它的失败模式是**拒绝启动** —— 于是"改名"这件事会通过"重启/断电恢复"这条路径
+   演变成一次**停机事故**（机器人重启后若没人看日志，会一直没人处理）；
+3. 三个方向（**均未实施**，等拍板）：
+
+   | 方案 | 好处 | 代价 |
+   |---|---|---|
+   | 保持现状（fail-closed） | 最安全：code 填错也会被立刻挡住 | 改名必须同步改配置，否则起不来 |
+   | 降级为 **warn-only** | 改名不再导致停机（路由本来就按 code，不会收错表） | code 填错时只警告、不阻断 |
+   | `name_expect` 支持**多候选**（过渡期两边都认） | 改名过渡期无痛 | 实现稍复杂，且"多候选"会长期留痕 |
+
+---
+
 ## 附：证据出处
 
 | 证据 | 位置 |
@@ -333,3 +371,5 @@ if json.Unmarshal(raw, &f) == nil { return &f }   // "null" 也能解成功，f 
 | 本地映射写入点 | `internal/pipeline/purchase.go:340`（代建时）、`flowregister.go:606`（覆盖成功后） |
 | 字段按明文引用 | `internal/config/dict.go:140-161`、`:289-296` |
 | purge 只清核对/整合表 | `internal/pipeline/regroup.go:362` |
+| 审批改名导致拒绝启动 | 机器人 `~/robo_logs/log6/serve_20260929_154951.log` 启动段；对照 `serve_20260929_070016.log` 的 `审批定义` 行 |
+| 项目组列与回填 | 表 `tblGgtN…` 新增「项目组」；25 行全部回填（5 行走审批表单，20 行走收支表按申请编号对齐） |

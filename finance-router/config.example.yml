@@ -35,7 +35,7 @@ feishu:
       name_expect: ""          # 例如 "27发票收集"
     - role: purchase
       code: ""                 # 采购审批-27Test
-      name_expect: ""          # 例如 "采购审批 - 27Test"
+      name_expect: ""          # 例如 "27-采购审批"
     - role: ledger_register
       code: ""                 # 27-流水登记（采购通过后先开这张单，见 docs/30-review/33 §12.15）
       name_expect: ""          # 例如 "27-流水登记"
