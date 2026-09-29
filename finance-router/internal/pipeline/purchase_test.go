@@ -158,7 +158,7 @@ func TestBuildRequestFields(t *testing.T) {
 	info := &purchaseInfo{
 		InstanceCode: "P-9", ApprovalName: "采购审批 - 27Test", Status: "APPROVED",
 		ApplicantOID: "ou_x", ApplicantDept: "视觉组",
-		ProjectName: "测试", Category: "其他",
+		ProjectName: "测试", Category: "其他", ProjectGroup: "电控组",
 		StartTimeMS: 111, FinishTimeMS: 222,
 	}
 	it := purchaseItem{Name: "213", Spec: "M3", Amount: 234, Qty: 5}
@@ -170,6 +170,7 @@ func TestBuildRequestFields(t *testing.T) {
 		cfg.Field("purchase", "flow"):           "采购审批 - 27Test",
 		cfg.Field("purchase", "project_name"):   "测试",
 		cfg.Field("purchase", "category"):       "其他",
+		cfg.Field("purchase", "group"):          "电控组", // 2026-09-29 新增
 		cfg.Field("purchase", "applicant_dept"): "视觉组",
 		cfg.Field("purchase", "detail_name"):    "213",
 		cfg.Field("purchase", "detail_amount"):  234.0,

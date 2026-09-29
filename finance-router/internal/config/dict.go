@@ -159,7 +159,10 @@ func DefaultDict() Dict {
 				"current_amount":   "当前金额",
 				"purchase_link":    "27 - 流动资金采购审批",
 			},
-			// 27 - 流动资金采购审批（只读镜像）
+			// 27 - 流动资金采购审批（只读镜像）+ 27采购申请表（服务写，字段对齐参考表）
+			// ★ 注意：这张字典同时被两处使用 —— 读镜像表，以及写采购申请表。
+			//   "group" 只存在于**采购申请表**（镜像表/参考表没有这一列，
+			//   所以读镜像时永远不会去取它）。
 			"purchase": {
 				"apply_link":      "申请编号",
 				"apply_status":    "申请状态",
@@ -169,6 +172,7 @@ func DefaultDict() Dict {
 				"applicant":       "发起人",
 				"applicant_dept":  "发起人部门",
 				"category":        "采购类别",
+				"group":           "项目组",
 				"project_name":    "项目名称",
 				"detail_name":     "费用明细_名称",
 				"detail_amount":   "费用明细_金额",

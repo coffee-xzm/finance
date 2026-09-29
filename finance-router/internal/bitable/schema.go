@@ -61,6 +61,14 @@ var (
 	RealApprovalStatus = []string{
 		"审批中", "已通过", "已拒绝", "已取消", "已撤回", "已终止", "已删除",
 	}
+	// RealProjectGroups 是「27 流动资金采购审批」表单里「项目组」的选项
+	// （与 dict.go 的 Options[RolePurchase]["项目组"] 一致）。
+	// 供「27采购申请表」的「项目组」列使用 —— 采购归属的项目组，
+	// 与收支表的「🔗 项目组」同源。
+	RealProjectGroups = []string{
+		"重装组", "步兵组", "哨兵组", "无人机组", "飞镖组",
+		"雷达组", "硬件组", "机械组", "电控组", "视觉组",
+	}
 )
 
 type Field struct {
@@ -194,7 +202,7 @@ func Slots() []string { return slots }
 // ★ 2026-09-19 用户从表里删掉了 4 列，这里**同步删除**，否则
 // `purchase-request-init` 会把它们重建回来：
 // 当前处理人 / 审批节点 / 费用明细_规格 / 费用明细_金额-币种。
-// 现为 16 个字段（与线上一致）。
+// 现为 17 个字段（16 个对齐线上 + 2026-09-29 新增的「项目组」）。
 func PurchaseRequestTable() Table {
 	f := []Field{
 		{Name: "项目名称", Type: TypeText, SourceOfTruth: "form"},
@@ -210,6 +218,10 @@ func PurchaseRequestTable() Table {
 		{Name: "发起人部门", Type: TypeText, SourceOfTruth: "feishu"},
 		{Name: "采购类别", Type: TypeSingleSelect,
 			Options: []string{"机械成品件", "机械加工件", "电控物资", "其他"}, SourceOfTruth: "form"},
+		// 「项目组」是采购审批表单里的归属（2026-09-29 用户要求同步进本表）。
+		// 参考表 tbllUFPS… 里没有这一列，所以这是**本表独有**的补充列。
+		{Name: "项目组", Type: TypeSingleSelect,
+			Options: RealProjectGroups, SourceOfTruth: "form"},
 		{Name: "费用明细_名称", Type: TypeText, SourceOfTruth: "form"},
 		{Name: "费用明细_金额", Type: TypeNumber, Formatter: "0.00", SourceOfTruth: "form"},
 		{Name: "费用明细_数量", Type: TypeNumber, Formatter: "0.00", SourceOfTruth: "form"},

@@ -1143,6 +1143,11 @@ timeline `START → ROLLBACK_SELECTED` —— 即"**预填 → 自动/已审批 
   `1390001 date: 2026-09-21 out of range`），遇到日期类报错还会自动去掉该项重试；
 - 无 `event_id` 的事件（实测 `approval_task` v2）不再硬写留痕表刷"留痕失败"。
 
+> ⚠️ **2026-09-29 暴露的已知断点**：本地缓存的 `record_id` 被当成权威 —— 只要
+> 「27 - 收支表」被外部**重建/重导**（record_id 会全部换新），已通过的登记单就会
+> 永久卡在 `1254043 RecordIdNotFound`。事故记录、机制说明与"表内明文键"提案见
+> `docs/30-review/36-ledger-row-identity-and-external-changes.md`。
+
 ## 13. 与既有文档的关系
 
 | 文档 | 影响 |

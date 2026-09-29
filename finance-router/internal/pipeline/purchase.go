@@ -603,6 +603,8 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	}
 	set("project_name", info.ProjectName)
 	set("category", info.Category)
+	// 项目组（2026-09-29 用户要求）：参考表/镜像表没有这一列，是采购申请表独有的补充列。
+	set("group", info.ProjectGroup)
 	set("source_id", info.InstanceCode) // 对账/幂等键：采购实例 code
 	set("apply_status", statusWord(info.Status))
 	set("flow", info.ApprovalName)
