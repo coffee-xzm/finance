@@ -920,6 +920,29 @@ func ledgerOverwriteFields(cfg *config.Config, ff *flowForm, attach []map[string
 			"text": "查看流水登记",
 		}
 	}
+
+	// ★ 「按类型二选一」（用户 2026-09-30）：
+	//   转入(收入) → 只该有「金额来源」；科目 / 项目组 / 金额去向 都该为空
+	//   支出       → 只该有「金额去向」；金额来源 该为空（科目/项目组由采购落行时写）
+	//
+	// 为什么：科目/项目组是**采购/预算**的归属，只有支出才有意义；
+	//   收入（学校报销、卖闲置、本金结余…）不属于任何项目组，挂着就是错的。
+	// ★ 只在类型**明确**时清理：Kind 为空时什么都不动，避免把数据误抹。
+	// ★ 必须放在赋值**之后** —— 否则清掉的单元格会被上面的写入填回来。
+	isIncome := ff.Kind == "转入"
+	kindKnown := isIncome || ff.Kind == "支出"
+	clear := func(key string) {
+		if v := F(key); v != "" {
+			f[v] = nil // 写 null = 清空该单元格
+		}
+	}
+	if isIncome {
+		clear("subject")
+		clear("group")
+		clear("amount_dest")
+	} else if kindKnown { // 支出
+		clear("amount_source")
+	}
 	return f
 }
 

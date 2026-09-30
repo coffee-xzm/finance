@@ -175,8 +175,12 @@ func TestLedgerOverwriteFields(t *testing.T) {
 	if f[F("occurred_at")] != int64(1789800000000) {
 		t.Errorf("发生日期 = %v", f[F("occurred_at")])
 	}
-	if f[F("note")] != "九月的经费" || f[F("amount_source")] != "大创经费" || f[F("amount_dest")] != "物资购买" {
-		t.Errorf("备注/来源/去向 = %v / %v / %v", f[F("note")], f[F("amount_source")], f[F("amount_dest")])
+	if f[F("note")] != "九月的经费" || f[F("amount_source")] != "大创经费" {
+		t.Errorf("备注/来源 = %v / %v", f[F("note")], f[F("amount_source")])
+	}
+	// 转入只该有「金额来源」：去向必须被清空（用户 2026-09-30 口径）
+	if v, ok := f[F("amount_dest")]; !ok || v != nil {
+		t.Errorf("转入时「金额去向」应清空，实际 %#v", f[F("amount_dest")])
 	}
 	if _, ok := f[F("screenshots")].([]map[string]string); !ok {
 		t.Errorf("付款/收款截图应写附件数组，实际 %#v", f[F("screenshots")])
@@ -411,5 +415,60 @@ func TestSourceMatchesPurchase(t *testing.T) {
 	b64 := "NzY1NzQ3ODAxMzQxOTgzNDU1MzowMTRDNjgxMS04NTIyLTQxODEtQTIyOS01MzNGOTY1M0U3NDktMTplZTNhNzliYzVkMTI0YTM2NDk5ZDI0YzRlNjkzZmNhOTox"
 	if !sourceMatchesPurchase(b64, "014C6811-8522-4181-A229-533F9653E749") {
 		t.Error("base64 复合 SourceID 应能解出实例 code 并匹配")
+	}
+}
+
+// 「按类型二选一」（用户 2026-09-30）：
+//
+//	转入(收入) → 只填金额来源；科目 / 项目组 / 金额去向 一律清空
+//	支出       → 只填金额去向；金额来源 清空（科目/项目组由采购落行时写，不动）
+//	类型缺失   → 什么都不清（避免误抹）
+func TestLedgerOverwriteFieldsByKind(t *testing.T) {
+	cfg := flowCfg()
+	F := func(k string) string { return cfg.Field("ledger", k) }
+	cleared := func(f map[string]any, key string) bool {
+		v, ok := f[F(key)]
+		return ok && v == nil
+	}
+
+	// ① 转入：清科目/项目组/去向，写来源
+	income := &flowForm{Kind: "转入", Source: "学校报销", Destination: "物资购买", InstanceCode: "X"}
+	f := ledgerOverwriteFields(cfg, income, nil)
+	if f[F("direction")] != "收入" {
+		t.Errorf("转入的方向应为收入，得到 %v", f[F("direction")])
+	}
+	for _, k := range []string{"subject", "group", "amount_dest"} {
+		if !cleared(f, k) {
+			t.Errorf("收入行应清空 %s，得到 %#v", F(k), f[F(k)])
+		}
+	}
+	if f[F("amount_source")] != "学校报销" {
+		t.Errorf("收入行应写金额来源，得到 %#v", f[F("amount_source")])
+	}
+
+	// ② 支出：清来源，写去向；**不动**科目/项目组
+	expense := &flowForm{Kind: "支出", Source: "学校报销", Destination: "物资购买", InstanceCode: "Y"}
+	f2 := ledgerOverwriteFields(cfg, expense, nil)
+	if f2[F("direction")] != "支出" {
+		t.Errorf("支出的方向应为支出，得到 %v", f2[F("direction")])
+	}
+	if !cleared(f2, "amount_source") {
+		t.Errorf("支出行应清空金额来源，得到 %#v", f2[F("amount_source")])
+	}
+	if f2[F("amount_dest")] != "物资购买" {
+		t.Errorf("支出行应写金额去向，得到 %#v", f2[F("amount_dest")])
+	}
+	for _, k := range []string{"subject", "group"} {
+		if _, ok := f2[F(k)]; ok {
+			t.Errorf("支出时不该动 %s（采购已写好）", F(k))
+		}
+	}
+
+	// ③ 类型缺失：四个列都不碰
+	f3 := ledgerOverwriteFields(cfg, &flowForm{InstanceCode: "Z"}, nil)
+	for _, k := range []string{"subject", "group", "amount_source", "amount_dest"} {
+		if _, ok := f3[F(k)]; ok {
+			t.Errorf("类型未填时不该动 %s", F(k))
+		}
 	}
 }
