@@ -161,8 +161,8 @@ func DefaultDict() Dict {
 			},
 			// 27 - 流动资金采购审批（只读镜像）+ 27采购申请表（服务写，字段对齐参考表）
 			// ★ 注意：这张字典同时被两处使用 —— 读镜像表，以及写采购申请表。
-			//   "group" 只存在于**采购申请表**（镜像表/参考表没有这一列，
-			//   所以读镜像时永远不会去取它）。
+			//   "group" / "personal_advance" 只存在于**采购申请表**
+			//   （镜像表/参考表没有这两列，所以读镜像时永远不会去取它们）。
 			"purchase": {
 				"apply_link":      "申请编号",
 				"apply_status":    "申请状态",
@@ -181,6 +181,8 @@ func DefaultDict() Dict {
 				"reason":          "采购事由",
 				"expect_delivery": "期望交付时间",
 				"source_id":       "SourceID",
+				// 流水登记被拒 → 勾选（见 pipeline.RejectFlowRegister）
+				"personal_advance": "个人垫付",
 			},
 		},
 		Controls: map[string]map[string]string{

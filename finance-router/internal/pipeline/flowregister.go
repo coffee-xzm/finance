@@ -622,6 +622,227 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 	return nil
 }
 
+// FlowRegisterRejectOptions 是一次「流水登记被拒」清理的入参。
+type FlowRegisterRejectOptions struct {
+	CfgPath  string
+	Instance string
+	DryRun   bool
+	Force    bool // 即使本地已标 rejected 也重跑
+}
+
+// IsRegisterRejected 判断原始状态是不是「已拒绝」。
+//
+// ★ 只认"拒绝"，**不**认撤回/取消/撤销（用户 2026-09-29 口径）：
+// 登记人自己撤回多半是想改了重交，把它当成"个人垫付"是误伤。
+func IsRegisterRejected(raw string) bool {
+	return store.StateWord(raw) == "已拒绝"
+}
+
+// RejectFlowRegister 处理一张**被审批人拒绝**的「27-流水登记」（用户 2026-09-29 需求）：
+//
+//	① 删掉「27 - 收支表」里对应的流水行（这笔记账作废）
+//	② 在「27采购申请表」里把该采购的**所有明细行**勾上「个人垫付」
+//	③ 本地留痕标 rejected（终态），补漏扫描不再重放
+//
+// 业务口径：流水登记被拒 = 这笔不该走项目流水，等于由个人先垫付；
+// 因此流水表不留这条账，采购表要留下"个人垫付"的标记。
+//
+// 幂等：本地 state=rejected 直接跳过；流水行已被删（RecordIdNotFound）也算成功。
+func RejectFlowRegister(ctx context.Context, opts FlowRegisterRejectOptions) error {
+	cfgPath := opts.CfgPath
+	if cfgPath == "" {
+		p, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		cfgPath = p
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if opts.Instance == "" {
+		return fmt.Errorf("必须指定流水登记实例 code")
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+
+	flowBase, ok := cfg.Base(config.BaseFlow)
+	ledgerTbl := cfg.Table(config.BaseFlow, "ledger")
+	if !ok || ledgerTbl == "" || flowBase.AppToken == "" {
+		return fmt.Errorf("配置缺少 flow base（feishu.bitable.bases.flow）")
+	}
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+
+	ledgerRecID, purchaseCode := "", ""
+	if r, found, err := db.GetFlowRegister(ctx, opts.Instance); err == nil && found {
+		if r.State == store.FlowRegisterRejected && !opts.Force {
+			fmt.Printf("  = 登记单 %s 已处理过（被拒，流水行已删）→ 跳过\n", short(opts.Instance))
+			return nil
+		}
+		ledgerRecID, purchaseCode = r.LedgerRecordID, r.PurchaseInstanceCode
+	}
+
+	// ① 找流水行：本地映射优先；没有就按「流水审批ID」里含本登记单 code 反查
+	if ledgerRecID == "" {
+		ledgerRecID = findLedgerRowByFlowID(ctx, cfg, client, flowBase.AppToken, ledgerTbl, opts.Instance)
+	}
+	if ledgerRecID != "" && purchaseCode == "" {
+		if p, ok, _ := db.PurchaseByLedgerRecord(ctx, ledgerRecID); ok {
+			purchaseCode = p.PurchaseInstanceCode
+		}
+	}
+
+	// ② 删除流水行（删前校验：这一行确实指向本登记单，绝不误删）
+	switch {
+	case ledgerRecID == "":
+		fmt.Printf("  ⚠ 找不到该登记单对应的流水行（可能已删）—— 只做采购表标记\n")
+	case opts.DryRun:
+		fmt.Printf("  [dry-run] 将删除流水行 %s\n", ledgerRecID)
+	default:
+		rec, err := client.GetBitableRecord(ctx, flowBase.AppToken, ledgerTbl, ledgerRecID)
+		fid := cfg.Field("ledger", "flow_id")
+		switch {
+		case err != nil:
+			fmt.Printf("  ⚠ 流水行 %s 读不到（当作已删）: %v\n", ledgerRecID, err)
+		case fid != "" && !strings.Contains(string(rec.Fields[fid]), opts.Instance):
+			fmt.Printf("  ⚠ 流水行 %s 的「流水审批ID」不指向本登记单 → **不删**，只做标记\n", ledgerRecID)
+		default:
+			if err := client.DeleteBitableRecord(ctx, flowBase.AppToken, ledgerTbl, ledgerRecID); err != nil {
+				return fmt.Errorf("删除流水行 %s 失败: %w", ledgerRecID, err)
+			}
+			fmt.Printf("  ✓ 已删除流水行 %s（这笔流水作废）\n", ledgerRecID)
+		}
+	}
+
+	// ③ 采购表：整笔采购的所有明细行勾上「个人垫付」
+	marked, markErr := markPersonalAdvance(ctx, cfg, client, db, purchaseCode, opts.DryRun)
+	if markErr != nil {
+		return markErr
+	}
+	if purchaseCode == "" {
+		fmt.Printf("  ⚠ 找不到对应的采购实例（可能是登记人自建流水）→ 无人可标\n")
+	}
+
+	// ④ 本地留痕（终态）
+	if !opts.DryRun {
+		note := fmt.Sprintf("被拒绝：删除流水行 %s，采购表标记 %d 行", ledgerRecID, marked)
+		if err := db.MarkFlowRegisterRejected(ctx, opts.Instance, note); err != nil {
+			fmt.Printf("  ⚠ 本地留痕失败（不影响已完成的清理）: %v\n", err)
+		}
+	}
+	fmt.Printf("✓ 流水登记 %s（被拒）清理完成\n", short(opts.Instance))
+	return nil
+}
+
+// findLedgerRowByFlowID 在收支表里找「流水审批ID」指向该登记单的那一行（只读）。
+func findLedgerRowByFlowID(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	appToken, tableID, instanceCode string) string {
+
+	rows, err := listLedgerRows(ctx, cfg, c, appToken, tableID)
+	if err != nil {
+		fmt.Printf("  ⚠ 读收支表失败: %v\n", err)
+		return ""
+	}
+	for _, r := range rows {
+		if instanceCode != "" && strings.Contains(r.FlowID, instanceCode) {
+			return r.RecordID
+		}
+	}
+	return ""
+}
+
+// markPersonalAdvance 把该采购在「27采购申请表」里的**所有明细行**勾上「个人垫付」。
+// 返回标记行数。
+//
+// 定位方式：按 SourceID（= 采购实例 code）搜表；搜不到再退回本地
+// purchase_sync.request_record_ids。这样即使表被重建/行被换过也不会漏。
+func markPersonalAdvance(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	db *store.DB, purchaseCode string, dryRun bool) (int, error) {
+
+	if purchaseCode == "" {
+		return 0, nil
+	}
+	prBase, ok := cfg.Base(config.BasePurchaseRequest)
+	if !ok {
+		fmt.Printf("  ⚠ 没配 purchase_request base → 跳过「个人垫付」标记\n")
+		return 0, nil
+	}
+	tbl := cfg.Table(config.BasePurchaseRequest, "request")
+	field := cfg.Field("purchase", "personal_advance")
+	if tbl == "" || field == "" {
+		return 0, fmt.Errorf("配置缺少 采购申请表 / 「%s」列（先跑 cmd/purchase-request-init）", field)
+	}
+
+	// 候选行：SourceID 匹配 + 本地留痕兜底
+	var ids []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	recs, err := c.SearchBitableRecordsAll(ctx, prBase.AppToken, tbl, feishu.SearchOptions{PageSize: 500})
+	if err != nil {
+		fmt.Printf("  ⚠ 读采购申请表失败（改用本地留痕）: %v\n", err)
+	} else {
+		srcField := cfg.Field("purchase", "source_id")
+		for i := range recs {
+			if sourceMatchesPurchase(textOfField(recs[i].Fields[srcField]), purchaseCode) {
+				add(recs[i].RecordID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		if p, ok, _ := db.GetPurchase(ctx, purchaseCode); ok {
+			for _, id := range p.RequestRecordIDs {
+				add(id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		fmt.Printf("  ⚠ 采购申请表里找不到采购 %s 的行\n", short(purchaseCode))
+		return 0, nil
+	}
+	if dryRun {
+		fmt.Printf("  [dry-run] 将把 %d 行标为「个人垫付」: %v\n", len(ids), ids)
+		return len(ids), nil
+	}
+	marked, failed := 0, 0
+	for _, id := range ids {
+		if err := c.UpdateBitableRecord(ctx, prBase.AppToken, tbl, id,
+			map[string]any{field: true}); err != nil {
+			failed++
+			fmt.Printf("  ✗ 标记 %s 失败: %v\n", id, err)
+			continue
+		}
+		marked++
+	}
+	fmt.Printf("  ✓ 已把 %d 行标为「个人垫付」%s（该采购全部明细）\n", marked,
+		map[bool]string{true: fmt.Sprintf("，%d 行失败", failed), false: ""}[failed > 0])
+	return marked, nil
+}
+
+// sourceMatchesPurchase 判断采购申请表的 SourceID 是否指向该采购实例。
+// 服务写的是**裸实例 code**；历史导入行是 base64 复合串。
+func sourceMatchesPurchase(sid, purchaseCode string) bool {
+	sid = strings.TrimSpace(sid)
+	if sid == "" || purchaseCode == "" {
+		return false
+	}
+	if sid == purchaseCode || strings.HasPrefix(sid, purchaseCode) {
+		return true
+	}
+	if c := instanceCodeFromSourceID(sid); c != "" {
+		return c == purchaseCode || strings.HasPrefix(purchaseCode, c) || strings.HasPrefix(c, purchaseCode)
+	}
+	return false
+}
+
 // isDateRangeErr 判断建单失败是不是"日期超出表单允许范围"。
 func isDateRangeErr(err error) bool {
 	if err == nil {

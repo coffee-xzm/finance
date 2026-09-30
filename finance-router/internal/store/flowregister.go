@@ -16,7 +16,7 @@ type FlowRegisterSync struct {
 	PurchaseInstanceCode string
 	LedgerRecordID       string
 	ItemIndex            int
-	State                string // awaiting_applicant / applied / failed
+	State                string // awaiting_applicant / applied / failed / blocked / rejected
 	LastError            string
 	CreatedAt            string
 	UpdatedAt            string
@@ -31,6 +31,10 @@ const (
 	// 「自动通过」，没有待办任务可回退）——这是**定义侧的问题**，自动重试只会
 	// 每 10 分钟多建一张作废单，所以只等人改完定义后手动补跑。
 	FlowRegisterBlocked = "blocked"
+	// FlowRegisterRejected 表示这张登记单**被审批人拒绝**：流水行已删除、
+	// 采购表已标记「个人垫付」（见 pipeline.RejectFlowRegister）。
+	// 这是终态：补漏扫描不应再重放它。
+	FlowRegisterRejected = "rejected"
 )
 
 // UpsertFlowRegister 写入/更新一张登记单的留痕。
@@ -80,6 +84,24 @@ func (d *DB) SetFlowRegisterState(ctx context.Context, instanceCode, state, last
 	_, err := d.sql.ExecContext(ctx,
 		`UPDATE flow_register SET state=?, last_error=?, updated_at=? WHERE instance_code=?`,
 		state, lastErr, time.Now().Format(time.RFC3339), instanceCode)
+	return err
+}
+
+// MarkFlowRegisterRejected 把一张登记单标成"被拒已清理"：状态置 rejected，
+// 并**清空 ledger_record_id**（那一行已经被删掉了，再指着它就是死引用）。
+//
+// 用 UPSERT：notify 模式/人工发的登记单本地可能没有留痕，也要能记上，
+// 否则补漏扫描每轮都会重放一次（虽然幂等，但会刷日志）。
+func (d *DB) MarkFlowRegisterRejected(ctx context.Context, instanceCode, note string) error {
+	now := time.Now().Format(time.RFC3339)
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO flow_register (instance_code, state, last_error, ledger_record_id,
+			purchase_instance_code, item_index, created_at, updated_at)
+		VALUES (?,?,?,'','',0,?,?)
+		ON CONFLICT(instance_code) DO UPDATE SET
+			state=excluded.state, last_error=excluded.last_error,
+			ledger_record_id='', updated_at=excluded.updated_at`,
+		instanceCode, FlowRegisterRejected, note, now, now)
 	return err
 }
 

@@ -579,6 +579,24 @@ func (s *service) process(ctx context.Context, j job) {
 	//   并在该采购所有明细都登记完成后给提交人开「27发票收集」。
 	//   ★ 必须放在"退回剔除"之前：登记单的状态机与发票单完全不同（无审批人、提交即通过）。
 	if j.Role == config.RoleLedgerRegister {
+		// ★ 被审批人**拒绝** → 删掉收支表里对应的流水行，并在采购表把该采购
+		//   所有明细行勾上「个人垫付」（用户 2026-09-29）。这是终态，必须放在
+		//   "非已通过 → 不处理"之前，否则拒绝事件会被静默丢掉。
+		//   ★ 只认「已拒绝」：撤回/取消不算（见 pipeline.IsRegisterRejected）。
+		if pipeline.IsRegisterRejected(j.Status) {
+			if err := pipeline.RejectFlowRegister(ctx, pipeline.FlowRegisterRejectOptions{
+				CfgPath: s.cfg.Path, Instance: j.InstanceCode,
+			}); err != nil {
+				s.failed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventError, err.Error())
+				fmt.Printf("  ✗ 流水登记被拒清理失败: %v\n", err)
+				return
+			}
+			s.processed.Add(1)
+			s.markEvent(ctx, j.EventID, store.EventAccepted, "流水登记被拒：已删流水行并标记个人垫付")
+			fmt.Printf("  ✓ 流水登记 %s（被拒）处理完成\n", short(j.InstanceCode))
+			return
+		}
 		if !strings.EqualFold(j.Status, "APPROVED") && store.StateWord(j.Status) != "已通过" {
 			fmt.Printf("  − 流水登记 %s 状态 %s，非已通过 → 不处理\n",
 				short(j.InstanceCode), store.StateWord(j.Status))

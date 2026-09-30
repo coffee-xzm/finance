@@ -17,6 +17,7 @@ import (
 
 	"github.com/coffee/finance-router/internal/config"
 	"github.com/coffee/finance-router/internal/feishu"
+	"github.com/coffee/finance-router/internal/pipeline"
 	"github.com/coffee/finance-router/internal/store"
 )
 
@@ -126,6 +127,20 @@ func (s *service) catchUpSweep(ctx context.Context) {
 				fmt.Printf("  ⟳ 补漏：采购 %s 已通过但本地没处理过 → 补跑\n", short(code))
 
 			case a.Role == config.RoleLedgerRegister:
+				// ★ 被审批人拒绝：删流水行 + 采购表标「个人垫付」（用户 2026-09-29）。
+				//   幂等锚点：本地已标 rejected 就跳过；否则补跑 —— 覆盖断网/停机
+				//   期间漏掉的拒绝事件（否则那条流水会一直留在收支表里）。
+				if pipeline.IsRegisterRejected(status) {
+					if r, ok, _ := s.db.GetFlowRegister(ctx, code); ok && r.State == store.FlowRegisterRejected {
+						continue
+					}
+					if !sweepFirstSeen(code) {
+						continue
+					}
+					fmt.Printf("  ⟳ 补漏：流水登记 %s（%s）→ 补跑被拒清理\n",
+						short(code), store.StateWord(status))
+					break
+				}
 				if !approved {
 					continue
 				}

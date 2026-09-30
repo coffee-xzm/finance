@@ -230,6 +230,12 @@ func PurchaseRequestTable() Table {
 		{Name: "采购事由", Type: TypeText, SourceOfTruth: "form"},
 		{Name: "期望交付时间", Type: TypeDate, DateFmt: "yyyy-MM-dd", SourceOfTruth: "form"},
 		{Name: "SourceID", Type: TypeText, Note: "对账/幂等键：写采购审批实例 code", SourceOfTruth: "local"},
+		// 「个人垫付」：该采购的「27-流水登记」被审批人**拒绝**时由服务勾上
+		// （用户 2026-09-29 口径）—— 流水登记被拒 = 这笔不该走项目流水，
+		// 相当于个人先垫付；同时收支表里对应的流水行会被删除。
+		// 见 pipeline.RejectFlowRegister。
+		{Name: "个人垫付", Type: TypeCheckbox,
+			Note: "服务写：流水登记被拒 → 勾上（这笔由个人垫付）", SourceOfTruth: "local"},
 	}
 	return Table{
 		Key:       "purchase_request",

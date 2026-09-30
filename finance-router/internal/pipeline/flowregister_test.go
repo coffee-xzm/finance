@@ -368,3 +368,48 @@ func TestDefinitionNeedsApprover(t *testing.T) {
 		t.Error("有「审批」节点时应判定为可以代建后撤回（不能依赖 need_approver）")
 	}
 }
+
+// 「被拒绝」只认 REJECTED / 已拒绝 —— 撤回/取消一律不算
+// （用户 2026-09-29 口径：登记人自己撤回多半是想改了重交，
+//  当成"个人垫付"是误伤）。
+func TestIsRegisterRejected(t *testing.T) {
+	yes := []string{"REJECTED", "rejected", "已拒绝"}
+	for _, s := range yes {
+		if !IsRegisterRejected(s) {
+			t.Errorf("%q 应判为「被拒绝」", s)
+		}
+	}
+	no := []string{"PENDING", "APPROVED", "CANCELED", "REVERTED", "TERMINATED",
+		"DELETED", "审批中", "已通过", "已撤回", "已撤销", "已终止", "已删除", ""}
+	for _, s := range no {
+		if IsRegisterRejected(s) {
+			t.Errorf("%q 不该判为「被拒绝」（撤回/取消不算）", s)
+		}
+	}
+}
+
+// 采购申请表的 SourceID 有两种形态：服务写的裸实例 code、历史导入的 base64 复合串。
+// 标「个人垫付」时必须两种都认得出，否则会漏标。
+func TestSourceMatchesPurchase(t *testing.T) {
+	code := "AAAAAAAA-1111-2222-3333-444444444444"
+	cases := []struct {
+		sid  string
+		want bool
+	}{
+		{code, true},                            // 服务写：裸 code
+		{code + "-1", true},                     // 带序号后缀
+		{"BBBBBBBB-1111-2222-3333-444444444444", false},
+		{"", false},
+		{"NzY1NzQ3ODAxMzQxOTgzNDU1MzowMTRDNjgxMS04NTIyLTQxODEtQTIyOS01MzNGOTY1M0U3NDktMTplZTNhNzliYzVkMTI0YTM2NDk5ZDI0YzRlNjkzZmNhOTox", false},
+	}
+	for _, c := range cases {
+		if got := sourceMatchesPurchase(c.sid, code); got != c.want {
+			t.Errorf("sourceMatchesPurchase(%.20q…) = %v, want %v", c.sid, got, c.want)
+		}
+	}
+	// base64 形态：解出来的实例 code 必须能匹配
+	b64 := "NzY1NzQ3ODAxMzQxOTgzNDU1MzowMTRDNjgxMS04NTIyLTQxODEtQTIyOS01MzNGOTY1M0U3NDktMTplZTNhNzliYzVkMTI0YTM2NDk5ZDI0YzRlNjkzZmNhOTox"
+	if !sourceMatchesPurchase(b64, "014C6811-8522-4181-A229-533F9653E749") {
+		t.Error("base64 复合 SourceID 应能解出实例 code 并匹配")
+	}
+}
