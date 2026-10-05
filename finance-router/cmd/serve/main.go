@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -116,6 +117,7 @@ func main() {
 				"  sync          按「一张发票一行」落表\n"+
 				"  archive       把「通过」的行归档进整合表\n"+
 				"  notify        给「待审」的行发私信\n"+
+				"  remind        周期提醒（待提交发票催提交人 / 收支表缺字段汇总）\n"+
 				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）")
 		taskForce = flag.Bool("task-force", false, "配合 -task regroup：连已有分组一起重算")
 		taskDry   = flag.Bool("task-dry", false, "配合 -task：只打印，不写库/不写表")
@@ -296,6 +298,14 @@ func main() {
 	// ★ 补漏扫描（断网/断电/重启期间漏掉的事件不会补推，只能主动扫）：
 	//   启动时先扫一遍，此后每 10 分钟一次，把"该做还没做"的实例补进队列。
 	go s.catchUpLoop(ctx)
+
+	// 启动自检：要写的收支表列还在不在（改名会静默失效，见函数注释）
+	s.warnMissingLedgerColumns(ctx)
+
+	// ★ 周期提醒（用户 2026-10-05：每 7 天）
+	//   ① 发票单停在"待提交" → 催提交人；② 收支表里不是服务写的行缺字段 → 汇总给责任人。
+	//   节拍存在本地库（task_state），所以重启不会把 7 天重置成"立刻重发"。
+	go s.remindLoop(ctx)
 
 	// 启动后台备份
 	//
@@ -504,6 +514,84 @@ func (s *service) roleFor(approvalCode string) string {
 		return config.RoleInvoiceCollect
 	}
 	return ""
+}
+
+// remindLoop 周期提醒：每 remindCheckEvery 检查一次"距上次跑够不够一个周期"。
+//
+// 为什么不直接用 time.NewTicker(7*24h)：那样每次重启都会把节拍清零，
+// 重启频繁时要么永远等不到、要么一重启就重发。判定放本地库才稳。
+func (s *service) remindLoop(ctx context.Context) {
+	const remindCheckEvery = 30 * time.Minute
+	interval := s.cfg.RemindInterval()
+
+	due := func() bool {
+		last, err := s.db.TaskLastRun(ctx, "remind")
+		if err != nil {
+			fmt.Printf("  ⚠ 读提醒节拍失败: %v\n", err)
+			return false
+		}
+		if last.IsZero() {
+			return true // 从没跑过 → 跑一次
+		}
+		return time.Since(last) >= interval
+	}
+	run := func() {
+		if !due() {
+			return
+		}
+		fmt.Printf("  ⟳ 周期提醒（间隔 %d 天）…\n", int(interval.Hours()/24))
+		if _, err := pipeline.RunRemind(ctx, pipeline.RemindOptions{CfgPath: s.cfg.Path}); err != nil {
+			fmt.Printf("  ⚠ 周期提醒失败（下一轮重试）: %v\n", err)
+		}
+	}
+	run()
+	t := time.NewTicker(remindCheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			run()
+		}
+	}
+}
+
+// warnMissingLedgerColumns 启动时校验"我们要写的收支表列"是否还在。
+//
+// 为什么需要：2026-10-05 实测用户在表里把「发票收集进度（待配置）」改成了
+// 「发票收集进度」—— 改名在飞书侧完全无声，我们字典里还是旧名，
+// 于是**进度写入与读取全部静默落空**（表里看着像"这一列没人管"）。
+// 这里发现字典里的列在线上不存在就大声告警，别让人靠"数据看起来不对"去发现。
+func (s *service) warnMissingLedgerColumns(ctx context.Context) {
+	base, ok := s.cfg.Base(config.BaseFlow)
+	if !ok || base.AppToken == "" {
+		return
+	}
+	tbl := s.cfg.Table(config.BaseFlow, "ledger")
+	if tbl == "" {
+		return
+	}
+	fields, err := s.client.ListBitableFields(ctx, base.AppToken, tbl)
+	if err != nil {
+		return // 读不到不阻塞启动（权限/网络问题由 doctor 管）
+	}
+	live := map[string]bool{}
+	for _, f := range fields {
+		live[f.FieldName] = true
+	}
+	var missing []string
+	for key, name := range s.cfg.Dict.Fields["ledger"] {
+		if name != "" && !live[name] {
+			missing = append(missing, fmt.Sprintf("%s(=%s)", key, name))
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		fmt.Printf("  ⚠ 收支表里找不到这些列（改名了？相关写入会静默失效）：%s\n",
+			strings.Join(missing, ", "))
+		fmt.Println("     ↳ 在飞书里把列名改回，或改 config.yml 的 fields.ledger.* 覆盖")
+	}
 }
 
 // backupLoop 启动时备份一次，此后每 backupEvery 一次。
@@ -853,6 +941,13 @@ func runTask(task, cfgPath string, force, dry bool) error {
 		return pipeline.RunArchive(pipeline.ArchiveOptions{CfgPath: cfgPath, DryRun: dry})
 	case "notify":
 		return pipeline.RunNotify(pipeline.NotifyOptions{CfgPath: cfgPath, DryRun: dry, MaxSend: 5})
+	case "remind":
+		c, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		_, err := pipeline.RunRemind(c, pipeline.RemindOptions{
+			CfgPath: cfgPath, DryRun: dry, Force: force,
+		})
+		return err
 	case "purge-all":
 		return pipeline.PurgeAll(cfgPath, dry)
 	default:

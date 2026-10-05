@@ -283,7 +283,7 @@ func LedgerTable() Table {
 		{Name: "🔗 发生日期（付款/下单/到账）", Type: TypeDate, DateFmt: "yyyy/MM/dd", SourceOfTruth: "form"},
 		{Name: "🔗 关联申请单ID", Type: TypeURL, SourceOfTruth: "local"},
 		{Name: "🔗 备注", Type: TypeText, SourceOfTruth: "form"},
-		{Name: "发票收集进度（待配置）", Type: TypeSingleSelect,
+		{Name: "发票收集进度", Type: TypeSingleSelect,
 			Options: []string{"待办", "已通过"}, SourceOfTruth: "local"},
 		{Name: "关联人", Type: TypeUser, Note: "该行对应审批的提交人", SourceOfTruth: "feishu"},
 		{Name: "金额来源", Type: TypeSingleSelect,

@@ -149,7 +149,7 @@ func TestApprovalByRoleFallback(t *testing.T) {
 
 func TestServiceOwned(t *testing.T) {
 	c := &Config{Dict: DefaultDict()}
-	for _, h := range []string{"人工审核", "已归档", "审核时间", "发票收集进度（待配置）"} {
+	for _, h := range []string{"人工审核", "已归档", "审核时间", "发票收集进度"} {
 		if !c.IsServiceOwned(h) {
 			t.Errorf("%s 应为服务自有列（允许覆盖）", h)
 		}

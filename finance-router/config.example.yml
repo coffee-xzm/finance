@@ -252,6 +252,24 @@ flow_register:
   # off          = 不做这一步（等于旧流程：采购通过直接开票）
   mode: auto
 
+# ── 周期性提醒（用户 2026-10-05：每 7 天）──────────────────────────
+# 两件事：
+#   ① 发票收集单停在「待提交」（服务代建 + 退回到发起人）→ 催**提交人**补齐附件；
+#   ② 收支表里**不是服务写的**行（「登记人」≠ 财务插件）缺字段 → 汇总给责任人。
+# serve 内建定时器（节拍存本地库，重启不重置）；也可手动：
+#   ./bin/serve -task remind -task-dry     # 先看计划
+#   ./bin/serve -task remind               # 真发
+remind:
+  interval_days: 7              # 同一目标多少天内只提醒一次
+  min_age_days: 7               # 发票单至少挂了几天才催（刚代建当天不催）
+  lookback_days: 90             # 扫描发票实例的回看天数
+  # 「登记人」列里代表**服务/财务插件**的身份（open_id，形如 ou_…）。
+  # 留空 = 启动时从"服务确实写过的行"自动学一次（命令输出里会打印学到的值）。
+  finance_open_id: ""
+  # 流水行缺字段的汇总收件人（user_id）。留空 = 用 feishu.admin_user_id。
+  ledger_recipient_user_id: ""
+  max_rows_per_message: 30      # 单条汇总最多列几行
+
 # 采购 → 发票收集 的落地方式：创建后退回 START，由发起人补充后重提
 purchase_to_invoice:
   draft_mode: rollback_to_start

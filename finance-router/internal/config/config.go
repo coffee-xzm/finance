@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -29,6 +30,8 @@ type Config struct {
 	Export       Export            `yaml:"export"`
 	// FlowRegister 是「27-流水登记」这一步的租户参数（登记人是谁）。
 	FlowRegister FlowRegister `yaml:"flow_register"`
+	// Remind 是"每 N 天提醒一次"的租户参数（2026-10-05 用户要求）。
+	Remind Remind `yaml:"remind"`
 	// Dict 是静态配置字典（字段名/控件 id/选项/rules…）。用 inline 展开到顶层，
 	// 于是 config.yml 里可以直接写 approvals: / fields: / options: / rules: 等。
 	// 见 dict.go。
@@ -49,6 +52,57 @@ type Export struct {
 	GroupBy string `yaml:"group_by"`
 	// MaxFilesPerBatch 单批文件数上限，防止一次把爆发期全拖下来。
 	MaxFilesPerBatch int `yaml:"max_files_per_batch"`
+}
+
+// Remind 是周期性提醒的租户参数。
+//
+//	① 发票收集单停在"待提交"（代建后撤回给本人）→ 提醒**提交人**补齐并提交；
+//	② 收支表里**不是服务写的那行**（登记人 ≠ 财务插件）缺字段 → 汇总提醒责任人。
+//
+// 为什么要落 config：收件人 user_id、插件在「登记人」列里的身份都是**租户数据**，
+// 不进公开仓库（`docs/30-review/27` 的纪律）。
+type Remind struct {
+	// IntervalDays 是提醒间隔（默认 7 天）：同一目标在这个窗口内只提醒一次。
+	IntervalDays int `yaml:"interval_days"`
+	// MinAgeDays 是"至少挂了几天才提醒"（默认 7）：
+	// 刚代建出来的单子不该当天就被催。
+	MinAgeDays int `yaml:"min_age_days"`
+	// LookbackDays 是扫描发票实例的回看天数（默认 90）。
+	LookbackDays int `yaml:"lookback_days"`
+	// FinanceOpenID 是「登记人」列里代表**服务/财务插件**的身份（open_id）。
+	// 留空 = 启动时从"服务确实写过的行"自动学一次（学不到就跳过流水表那部分并告警）。
+	FinanceOpenID string `yaml:"finance_open_id"`
+	// LedgerRecipientUserID 是"流水行缺字段"汇总的收件人（user_id）。
+	LedgerRecipientUserID string `yaml:"ledger_recipient_user_id"`
+	// MaxRowsPerMessage 单条汇总最多列几行（默认 30，防止私信变成一屏刷不完）。
+	MaxRowsPerMessage int `yaml:"max_rows_per_message"`
+}
+
+// RemindInterval 返回提醒间隔（默认 7 天）。
+func (c *Config) RemindInterval() time.Duration {
+	d := c.Remind.IntervalDays
+	if d <= 0 {
+		d = 7
+	}
+	return time.Duration(d) * 24 * time.Hour
+}
+
+// RemindMinAge 返回"至少挂了几天才提醒"（默认 7 天）。
+func (c *Config) RemindMinAge() time.Duration {
+	d := c.Remind.MinAgeDays
+	if d <= 0 {
+		d = 7
+	}
+	return time.Duration(d) * 24 * time.Hour
+}
+
+// RemindLookback 返回发票实例的回看天数（默认 90 天）。
+func (c *Config) RemindLookback() time.Duration {
+	d := c.Remind.LookbackDays
+	if d <= 0 {
+		d = 90
+	}
+	return time.Duration(d) * 24 * time.Hour
 }
 
 // FlowRegister 是「27-流水登记」的租户参数。

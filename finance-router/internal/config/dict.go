@@ -173,7 +173,10 @@ func DefaultDict() Dict {
 				"amount_dest":      "金额去向", // 2026-09-21 新增：对齐「27-流水登记」的「金额去向」控件
 				"registrant":       "登记人",
 				"registered_at":    "登记时间",
-				"invoice_progress": "发票收集进度（待配置）",
+				// ★ 2026-10-05 用户在表里把这一列**改名**为「发票收集进度」
+				//   （原来叫「发票收集进度（待配置）」）。改名是无声的：字典没跟上，
+				//   服务的读写会静默落空 —— 所以 serve 启动时会校验列是否存在并告警。
+				"invoice_progress": "发票收集进度",
 				"current_amount":   "当前金额",
 				"purchase_link":    "27 - 流动资金采购审批",
 			},
@@ -336,7 +339,7 @@ func DefaultDict() Dict {
 		Write: WritePolicy{
 			OnlyFillBlank: boolPtr(true),
 			// 服务自有状态列：允许覆盖（否则 驳回→通过 写不进去）
-			ServiceOwned: []string{"人工审核", "已归档", "审核时间", "发票收集进度（待配置）"},
+			ServiceOwned: []string{"人工审核", "已归档", "审核时间", "发票收集进度"},
 		},
 		Triggers: Triggers{
 			ArchiveOnApprovalApproved: boolPtr(true),
