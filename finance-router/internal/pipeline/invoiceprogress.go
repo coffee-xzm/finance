@@ -152,6 +152,8 @@ type SyncInvoiceProgressOptions struct {
 	DryRun  bool
 	// LookbackDays 回看多少天内的发票实例（默认 90）。
 	LookbackDays int
+	// Quiet 为真时只在"真有动作"时打印（每日定时对账用）。
+	Quiet bool
 }
 
 // SyncInvoiceProgress 扫一遍近期的「27发票收集」实例：**已通过**的，
@@ -160,6 +162,10 @@ type SyncInvoiceProgressOptions struct {
 // 用途：① 修历史漏写（自建单没有链路，见文件头）；② 服务停机期间漏掉的事件兜底。
 // 幂等：已是「已通过」的行会被 resolveInvoiceLedgerRows 直接排除。
 func SyncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) error {
+	return syncInvoiceProgress(ctx, opts)
+}
+
+func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) error {
 	p := opts.CfgPath
 	if p == "" {
 		f, err := config.FindConfigFile()
@@ -201,7 +207,9 @@ func SyncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 		}
 		items = append(items, batch...)
 	}
-	fmt.Printf("对账：近 %d 天「27发票收集」%d 个实例\n", days, len(items))
+	if !opts.Quiet {
+		fmt.Printf("对账：近 %d 天「27发票收集」%d 个实例\n", days, len(items))
+	}
 
 	approved, fixed, skipped := 0, 0, 0
 	for _, it := range items {
@@ -238,8 +246,10 @@ func SyncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 			fixed++
 		}
 	}
-	fmt.Printf("\n汇总：已通过实例 %d 个 → 补写流水行 %d 个（解析不到对应行的 %d 个）\n",
-		approved, fixed, skipped)
+	if !opts.Quiet || fixed > 0 {
+		fmt.Printf("对账：已通过实例 %d 个 → 补写流水行 %d 个（解析不到对应行的 %d 个）\n",
+			approved, fixed, skipped)
+	}
 	if opts.DryRun {
 		fmt.Println("（dry-run：没有写表）")
 	}
@@ -300,4 +310,11 @@ func keysOf(m map[string]bool) []string {
 func mustFlowToken(cfg *config.Config) string {
 	b, _ := cfg.Base(config.BaseFlow)
 	return b.AppToken
+}
+
+// SyncInvoiceProgressQuiet 与 SyncInvoiceProgress 同一件事，但只打印有动作的行。
+//
+// 给每日定时对账用：没事的时候不该往日志里刷 45 行"看过了"。
+func SyncInvoiceProgressQuiet(ctx context.Context, cfgPath string) (int, error) {
+	return 0, syncInvoiceProgress(ctx, SyncInvoiceProgressOptions{CfgPath: cfgPath, Quiet: true})
 }

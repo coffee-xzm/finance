@@ -606,6 +606,13 @@ func (s *service) backupLoop(ctx context.Context) {
 			return
 		}
 		fmt.Printf("  ✓ 已备份本地库 → %s\n", path)
+
+		// ★ 每天顺带做一次「发票收集进度」对账（2026-10-05 用户报"很多没同步"）。
+		//   补漏扫描只看 72 小时内的实例，历史漏写（本人自建的发票单没有本地链路）
+		//   只能靠这条回看 90 天的对账兜底。幂等：已是「已通过」的行直接跳过。
+		if _, err := pipeline.SyncInvoiceProgressQuiet(ctx, s.cfg.Path); err != nil {
+			fmt.Printf("  ⚠ 发票进度对账失败（下一次再试）: %v\n", err)
+		}
 	}
 	do()
 
