@@ -29,6 +29,7 @@ finance-router/
 ├── cmd/export/          按清单或视图导出附件 → 命名 → zip + manifest + 审计
 ├── cmd/invoice-backfill/ 一次性补开「27发票收集」（手工转入的流水行；默认 dry-run）
 ├── cmd/review-init/     把「报销核对/报销整合」的列补齐到契约（只建缺列，不改类型）
+├── cmd/remind/          周期提醒（催待提交发票单 + 收支表缺字段汇总；默认 dry-run）
 ├── internal/bitable/    表结构定义（字段类型编号已核实）+ 字段取值读取
 ├── internal/config/     配置加载（gopkg.in/yaml.v3）
 ├── internal/export/     选择性下载主流程（清单解析/下载/落盘/审计）
@@ -280,6 +281,30 @@ go run ./cmd/invoice-backfill -dry-run=false  # 全量
 | 建完立刻退回 START（已撤回态），让人补齐后自己提交 | `pipeline.rollbackToStart` |
 
 口径与已知限制见 `docs/30-review/37`。
+
+### 10. 每 7 天的周期提醒
+
+**常驻服务内建**（节拍存本地库，重启不重置）：① 发票收集单停在「待提交」→ 催提交人补齐附件；
+② 收支表里**不是服务写的那行**（「登记人」≠ 财务插件）缺核心列或付款截图 → 汇总给责任人。
+
+```bash
+# 机器人上（没有 Go，走 serve 的 -task）
+cd /home/wdr/finance/finance-router
+./bin/serve -task remind -task-dry     # 先看计划
+./bin/serve -task remind               # 真发
+./bin/serve -task remind -task-force   # 忽略 7 天间隔/最小挂单天数
+# 开发机
+go run ./cmd/remind -dry-run
+```
+
+| 纪律 | 落点 |
+|---|---|
+| 同一目标 7 天内不重复；发票要挂满 7 天才催 | `reminder_log` + `task_state`（迁移 0011） |
+| 缺件口径：发票/订单截图/付款记录（流动资金、老师垫付不催付款记录） | `pipeline.missingInvoiceAttachments` |
+| 缺字段口径：方向/金额/备注/关联人 + 付款截图 | `pipeline.missingLedgerFields` |
+| 「登记人」里的插件身份优先配置，否则从服务写过的行上学 | `pipeline.financeIdentity` |
+
+详见 `docs/30-review/39`。
 
 **为什么这条索引重要**：飞书多维表格**没有任何唯一索引能力**，
 "先查重再写入"在飞书上天然是 TOCTOU 竞态（两人同时提交同一张发票，两次查重都会通过）。
