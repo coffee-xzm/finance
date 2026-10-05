@@ -375,7 +375,8 @@ func TestDefinitionNeedsApprover(t *testing.T) {
 
 // 「被拒绝」只认 REJECTED / 已拒绝 —— 撤回/取消一律不算
 // （用户 2026-09-29 口径：登记人自己撤回多半是想改了重交，
-//  当成"个人垫付"是误伤）。
+//
+//	当成"个人垫付"是误伤）。
 func TestIsRegisterRejected(t *testing.T) {
 	yes := []string{"REJECTED", "rejected", "已拒绝"}
 	for _, s := range yes {
@@ -400,8 +401,8 @@ func TestSourceMatchesPurchase(t *testing.T) {
 		sid  string
 		want bool
 	}{
-		{code, true},                            // 服务写：裸 code
-		{code + "-1", true},                     // 带序号后缀
+		{code, true},        // 服务写：裸 code
+		{code + "-1", true}, // 带序号后缀
 		{"BBBBBBBB-1111-2222-3333-444444444444", false},
 		{"", false},
 		{"NzY1NzQ3ODAxMzQxOTgzNDU1MzowMTRDNjgxMS04NTIyLTQxODEtQTIyOS01MzNGOTY1M0U3NDktMTplZTNhNzliYzVkMTI0YTM2NDk5ZDI0YzRlNjkzZmNhOTox", false},

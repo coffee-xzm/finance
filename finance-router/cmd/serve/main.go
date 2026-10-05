@@ -118,6 +118,7 @@ func main() {
 				"  archive       把「通过」的行归档进整合表\n"+
 				"  notify        给「待审」的行发私信\n"+
 				"  remind        周期提醒（待提交发票催提交人 / 收支表缺字段汇总）\n"+
+				"  sync-progress 对账补写：发票单已通过 → 流水行「发票收集进度」=已通过\n"+
 				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）")
 		taskForce = flag.Bool("task-force", false, "配合 -task regroup：连已有分组一起重算")
 		taskDry   = flag.Bool("task-dry", false, "配合 -task：只打印，不写库/不写表")
@@ -941,6 +942,12 @@ func runTask(task, cfgPath string, force, dry bool) error {
 		return pipeline.RunArchive(pipeline.ArchiveOptions{CfgPath: cfgPath, DryRun: dry})
 	case "notify":
 		return pipeline.RunNotify(pipeline.NotifyOptions{CfgPath: cfgPath, DryRun: dry, MaxSend: 5})
+	case "sync-progress":
+		c, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		return pipeline.SyncInvoiceProgress(c, pipeline.SyncInvoiceProgressOptions{
+			CfgPath: cfgPath, DryRun: dry,
+		})
 	case "remind":
 		c, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()

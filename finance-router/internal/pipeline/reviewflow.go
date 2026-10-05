@@ -129,42 +129,6 @@ func FinalizeApproved(ctx context.Context, cfg *config.Config, instanceCode stri
 	return nil
 }
 
-// markInvoiceCollected 发票收齐（发票收集单审批通过）后，把该采购对应的流水行
-// 「发票收集进度」写为「已通过」。不是采购派生的实例则什么都不做。
-func markInvoiceCollected(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	invoiceInstanceCode string) error {
-
-	db, err := store.Open(cfg.Paths.DB)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	p, ok, err := db.PurchaseByInvoice(ctx, invoiceInstanceCode)
-	if err != nil {
-		return err
-	}
-	if !ok || len(p.LedgerRecordIDs) == 0 {
-		return nil // 不是采购派生的（或还没写流水）
-	}
-	base, ok := cfg.Base(config.BaseFlow)
-	tableID := cfg.Table(config.BaseFlow, "ledger")
-	header := cfg.Field("ledger", "invoice_progress")
-	done := cfg.Dict.Rules.InvoiceProgressDone
-	if !ok || tableID == "" || header == "" || done == "" {
-		return fmt.Errorf("配置缺少 flow.ledger 或 invoice_progress 口径")
-	}
-	for _, rid := range p.LedgerRecordIDs {
-		// 服务自有列 → 允许覆盖（待办 → 已通过）
-		if err := client.UpdateBitableRecord(ctx, base.AppToken, tableID, rid,
-			map[string]any{header: done}); err != nil {
-			return fmt.Errorf("更新流水行 %s 失败: %w%s", rid, err,
-				writeDeniedHint(ctx, client, cfg, base.AppToken, err))
-		}
-	}
-	fmt.Printf("  ✓ 发票收齐 → 流水 %d 行「%s」已写「%s」\n", len(p.LedgerRecordIDs), header, done)
-	return nil
-}
-
 // instanceRows 取核对表里某个实例的全部行。
 func instanceRows(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	instanceCode string) ([]existingRow, error) {

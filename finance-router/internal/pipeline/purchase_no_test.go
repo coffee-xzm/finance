@@ -101,3 +101,36 @@ func TestApplicantNotBuyer(t *testing.T) {
 		t.Fatalf("发起人不该从购买人抄出来: applicant=%q oid=%q", m.Applicant, m.ApplicantOID)
 	}
 }
+
+// TestLedgerItemName 流水行备注 → 品名段（`项目名 ｜ 品名(规格) ×N` → `品名(规格)`）。
+func TestLedgerItemName(t *testing.T) {
+	cases := map[string]string{
+		"耗材（接口焊锡洗板水） | 焊锡 ×2":  "焊锡",
+		"耗材（接口焊锡洗板水） | 接口 ×1":  "接口",
+		"pcb滑环验证物理连接的可靠性 | pcb滑环3路 ×1": "pcb滑环3路",
+		"只有品名": "只有品名",
+		"没有数量 | 大力马绳与皮筋": "大力马绳与皮筋",
+		"": "",
+	}
+	for note, want := range cases {
+		if got := ledgerItemName(note); got != want {
+			t.Errorf("ledgerItemName(%q) = %q, want %q", note, got, want)
+		}
+	}
+}
+
+// TestItemNameMatches 品名收敛：双向包含，空的不匹配（避免把整行都对上）。
+func TestItemNameMatches(t *testing.T) {
+	if !itemNameMatches("焊锡", "焊锡") {
+		t.Error("完全相同应匹配")
+	}
+	if !itemNameMatches("飞镖滑台5mm碳板", "飞镖滑台5mm碳板 ") {
+		t.Error("应忽略首尾空格")
+	}
+	if itemNameMatches("接口", "焊锡") {
+		t.Error("不同品名不该匹配")
+	}
+	if itemNameMatches("", "焊锡") || itemNameMatches("焊锡", "") {
+		t.Error("空的一侧不该匹配")
+	}
+}

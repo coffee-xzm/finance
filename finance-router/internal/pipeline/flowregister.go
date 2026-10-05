@@ -953,6 +953,11 @@ type ledgerRowView struct {
 	Note      string  // 🔗 备注
 	Amount    float64 // 🔗 金额
 	Direction string  // 收支方向
+	// ApplySerial 是「🔗 关联申请单ID」的显示文本（= 采购申请编号）。
+	// 发票收集进度回写要靠它把发票单对到流水行（见 invoiceprogress.go）。
+	ApplySerial string
+	// Progress 是「发票收集进度」当前值（已通过的行不用再写，保证回写幂等）。
+	Progress string
 }
 
 // listLedgerRows 读全表（只读）。收支表是给人看的表，量级小（几十~几百行）。
@@ -968,11 +973,13 @@ func listLedgerRows(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	for i := range recs {
 		f := recs[i].Fields
 		out = append(out, ledgerRowView{
-			RecordID:  recs[i].RecordID,
-			FlowID:    string(f[F("flow_id")]),
-			Note:      textOfField(f[F("note")]),
-			Amount:    floatVal(f[F("amount")]),
-			Direction: textOfField(f[F("direction")]),
+			RecordID:    recs[i].RecordID,
+			FlowID:      string(f[F("flow_id")]),
+			Note:        textOfField(f[F("note")]),
+			Amount:      floatVal(f[F("amount")]),
+			Direction:   textOfField(f[F("direction")]),
+			ApplySerial: urlText(f[F("apply_link")]),
+			Progress:    textOfField(f[F("invoice_progress")]),
 		})
 	}
 	return out, nil
