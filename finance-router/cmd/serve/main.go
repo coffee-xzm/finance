@@ -308,6 +308,9 @@ func main() {
 	//   节拍存在本地库（task_state），所以重启不会把 7 天重置成"立刻重发"。
 	go s.remindLoop(ctx)
 
+	// ★ 每小时对账一次「发票收集进度」（发票单已通过 → 流水行已通过）
+	go s.progressLoop(ctx)
+
 	// 启动后台备份
 	//
 	// 为什么必须有：**本地库是"唯一性"的权威**（飞书没有任何唯一索引）。
@@ -517,6 +520,31 @@ func (s *service) roleFor(approvalCode string) string {
 	return ""
 }
 
+// progressLoop 每小时对一次「发票收集进度」（用户 2026-10-05：保持两态，但同步要持续更新）。
+//
+// 为什么需要独立一条：实时链路是"审批通过事件 → 回写"，但事件可能漏（停机/断网超过
+// 补漏扫描的 72 小时窗口），而"本人自建的发票单"根本没有本地链路 —— 只能靠周期性对账。
+// 幂等且便宜：已是「已通过」的行在读的时候就排除掉了。
+func (s *service) progressLoop(ctx context.Context) {
+	const every = time.Hour
+	do := func() {
+		if _, err := pipeline.SyncInvoiceProgressQuiet(ctx, s.cfg.Path); err != nil {
+			fmt.Printf("  ⚠ 发票进度对账失败（下一轮再试）: %v\n", err)
+		}
+	}
+	do()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			do()
+		}
+	}
+}
+
 // remindLoop 周期提醒：每 remindCheckEvery 检查一次"距上次跑够不够一个周期"。
 //
 // 为什么不直接用 time.NewTicker(7*24h)：那样每次重启都会把节拍清零，
@@ -606,13 +634,6 @@ func (s *service) backupLoop(ctx context.Context) {
 			return
 		}
 		fmt.Printf("  ✓ 已备份本地库 → %s\n", path)
-
-		// ★ 每天顺带做一次「发票收集进度」对账（2026-10-05 用户报"很多没同步"）。
-		//   补漏扫描只看 72 小时内的实例，历史漏写（本人自建的发票单没有本地链路）
-		//   只能靠这条回看 90 天的对账兜底。幂等：已是「已通过」的行直接跳过。
-		if _, err := pipeline.SyncInvoiceProgressQuiet(ctx, s.cfg.Path); err != nil {
-			fmt.Printf("  ⚠ 发票进度对账失败（下一次再试）: %v\n", err)
-		}
 	}
 	do()
 
