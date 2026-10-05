@@ -322,21 +322,34 @@ func remindLedger(ctx context.Context, cfg *config.Config, c *feishu.Client, db 
 	}
 	fmt.Printf("收支表：%d 行\n", len(recs))
 
-	appID, err := financeIdentity(ctx, cfg, c, db, recs)
+	known, err := db.KnownLedgerRecordIDs(ctx)
+	if err != nil {
+		return err
+	}
+	appID, err := financeIdentity(ctx, cfg, c, known, recs)
 	if err != nil {
 		return err
 	}
 	if appID == "" {
 		return fmt.Errorf("认不出「登记人」里的插件身份（配置 remind.finance_open_id 或让服务写过一行）")
 	}
-	fmt.Printf("  · 插件身份（登记人）= %s\n", appID)
+	fmt.Printf("  · 插件身份（登记人）= %s；本地库认得 %d 个 record_id\n", appID, len(known))
 
 	var byRow []ledgerGapRow
 	skippedFresh := 0
 	for _, r := range recs {
 		who := personIDOf(r.Fields[cfg.Field("ledger", "registrant")])
-		if who == "" || who == appID {
-			continue // 服务写的行（或读不到登记人）不管
+		if who == "" {
+			continue // 读不到登记人，不管（宁可漏，不可乱催）
+		}
+		// "不是服务写的行" = 「登记人」不是插件 **或** 本地库压根不认得这个 record_id。
+		//
+		// ★ 为什么要加后半句（用户 2026-10-05 定）：服务一旦往某行写过任何一个单元格，
+		//   「登记人」（修改人字段）就变成插件了 —— 光看它会把"只是被我们碰过"的手工行
+		//   洗白（例如把 3 行项目组同步成采购申请表的值之后，那 3 行仍然缺截图，
+		//   却会掉出扫描范围）。本地库差异对"这行是不是服务建的"这个本意更稳。
+		if _, inDB := known[r.RecordID]; who == appID && inDB {
+			continue
 		}
 		missing := missingLedgerFields(cfg, r.Fields)
 		if len(missing) == 0 {
@@ -454,15 +467,11 @@ func ledgerRemindText(cfg *config.Config, rows []ledgerGapRow) string {
 //
 // 顺序：配置 → 从"服务确实写过的行"里学一次（本地库的 purchase_sync / flow_register
 // 记着哪些 record_id 是服务写的）。学到就打印出来，方便人核对。
-func financeIdentity(ctx context.Context, cfg *config.Config, c *feishu.Client, db *store.DB,
-	recs []feishu.BitableRecord) (string, error) {
+func financeIdentity(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	known map[string]string, recs []feishu.BitableRecord) (string, error) {
 
 	if v := strings.TrimSpace(cfg.Remind.FinanceOpenID); v != "" {
 		return v, nil
-	}
-	known, err := db.KnownLedgerRecordIDs(ctx)
-	if err != nil {
-		return "", err
 	}
 	field := cfg.Field("ledger", "registrant")
 	for _, r := range recs {
