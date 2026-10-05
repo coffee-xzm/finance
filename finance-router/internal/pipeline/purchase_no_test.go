@@ -105,12 +105,12 @@ func TestApplicantNotBuyer(t *testing.T) {
 // TestLedgerItemName 流水行备注 → 品名段（`项目名 ｜ 品名(规格) ×N` → `品名(规格)`）。
 func TestLedgerItemName(t *testing.T) {
 	cases := map[string]string{
-		"耗材（接口焊锡洗板水） | 焊锡 ×2":  "焊锡",
-		"耗材（接口焊锡洗板水） | 接口 ×1":  "接口",
+		"耗材（接口焊锡洗板水） | 焊锡 ×2":          "焊锡",
+		"耗材（接口焊锡洗板水） | 接口 ×1":          "接口",
 		"pcb滑环验证物理连接的可靠性 | pcb滑环3路 ×1": "pcb滑环3路",
-		"只有品名": "只有品名",
+		"只有品名":           "只有品名",
 		"没有数量 | 大力马绳与皮筋": "大力马绳与皮筋",
-		"": "",
+		"":               "",
 	}
 	for note, want := range cases {
 		if got := ledgerItemName(note); got != want {
@@ -131,6 +131,23 @@ func TestItemNameMatches(t *testing.T) {
 		t.Error("不同品名不该匹配")
 	}
 	if itemNameMatches("", "焊锡") || itemNameMatches("焊锡", "") {
+		t.Error("空的一侧不该匹配")
+	}
+}
+
+// TestDeptMatches 部门比较走 dept_alias（工程组/英雄组 → 重装组）。
+func TestDeptMatches(t *testing.T) {
+	cfg := &config.Config{Dict: config.DefaultDict()}
+	if !deptMatches(cfg, "工程组", "重装组") || !deptMatches(cfg, "英雄组", "重装组") {
+		t.Error("别名应视为同一组")
+	}
+	if !deptMatches(cfg, "飞镖组", "飞镖组") {
+		t.Error("同名应匹配")
+	}
+	if deptMatches(cfg, "飞镖组", "机械组") {
+		t.Error("不同组不该匹配")
+	}
+	if deptMatches(cfg, "", "机械组") || deptMatches(cfg, "机械组", "") {
 		t.Error("空的一侧不该匹配")
 	}
 }

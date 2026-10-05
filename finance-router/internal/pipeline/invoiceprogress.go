@@ -59,7 +59,7 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 			}
 		}
 	}
-	hint = invoiceNameHint(ctx, cfg, c, invoiceCode)
+	hint, dept := invoiceFormHints(ctx, cfg, c, invoiceCode)
 	if len(serials) == 0 && hint == "" {
 		return nil, nil
 	}
@@ -79,6 +79,35 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 		}
 	}
 	if len(candidates) == 0 {
+		// ③ 品名兜底：发票单「名称」里的品名 + 该单「物资所属部门」→ 唯一命中一行
+		//    （补上"采购申请表的金额与流水行金额对不上"的漏网，例如
+		//     流水行 62.90 是 2 件焊锡，而采购申请表记的是单件 31.45）
+		if hint == "" {
+			return nil, nil
+		}
+		var byName []ledgerRowView
+		for _, l := range ledger {
+			if done != "" && l.Progress == done {
+				continue
+			}
+			if !itemNameMatches(hint, ledgerItemName(l.Note)) {
+				continue
+			}
+			if dept != "" && l.Direction == "支出" && !deptMatches(cfg, dept, l.ProjectGroup) {
+				continue
+			}
+			byName = append(byName, l)
+		}
+		if len(byName) == 1 {
+			return &invoiceProgressPlan{
+				Rows:   []string{byName[0].RecordID},
+				Source: fmt.Sprintf("品名=%s + 部门=%s 唯一命中", hint, orDash(dept)),
+			}, nil
+		}
+		if len(byName) > 1 {
+			fmt.Printf("  · 发票单 %s 按品名 %q 命中 %d 行，不唯一 → 不写（请人工核）\n",
+				short(invoiceCode), hint, len(byName))
+		}
 		return nil, nil
 	}
 
@@ -256,26 +285,41 @@ func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 	return nil
 }
 
-// invoiceNameHint 取发票收集单「名称（选填，采购提示）」里的品名（去掉后缀）。
+// invoiceFormHints 取这张发票收集单的两个"线索"（一次读实例详情）：
 //
-// 代建时我们写的是 `<费用明细名>-采购审批`，正好可以拿来在"同一笔采购多条明细"时收敛。
-func invoiceNameHint(ctx context.Context, cfg *config.Config, c *feishu.Client, code string) string {
+//	nameHint = 「名称（选填，采购提示）」里的品名（去掉 `-采购审批` 后缀）；
+//	dept     = 「物资所属部门」的第一个部门名。
+//
+// 代建时我们写的是 `<费用明细名>-采购审批`，正好拿来在"同一笔采购多条明细"时收敛。
+func invoiceFormHints(ctx context.Context, cfg *config.Config, c *feishu.Client, code string) (nameHint, dept string) {
 	det, _, err := c.GetInstanceDetail(ctx, code)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	ws, err := feishu.ParseForm(det.Form)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for _, w := range ws {
-		if !strings.Contains(w.Name, "名称（选填") {
-			continue
+		switch {
+		case strings.Contains(w.Name, "名称（选填"):
+			name := strings.TrimSpace(jsonRawToString(w.Value))
+			nameHint = strings.TrimSuffix(name, cfg.Dict.PurchaseToInvoice.NameSuffix)
+		case strings.Contains(w.Name, "物资所属部门"), strings.Contains(w.Name, "归属组"):
+			if ds := deptNames(w.Value); len(ds) > 0 {
+				dept = ds[0]
+			}
 		}
-		name := strings.TrimSpace(jsonRawToString(w.Value))
-		return strings.TrimSuffix(name, cfg.Dict.PurchaseToInvoice.NameSuffix)
 	}
-	return ""
+	return nameHint, dept
+}
+
+// deptMatches 发票单上的部门与流水行的「项目组」是否指同一个组（走 dept_alias）。
+func deptMatches(cfg *config.Config, invoiceDept, ledgerGroup string) bool {
+	if invoiceDept == "" || ledgerGroup == "" {
+		return false
+	}
+	return cfg.DeptAlias(invoiceDept) == cfg.DeptAlias(ledgerGroup)
 }
 
 // ledgerItemName 取流水行备注里的品名段（`项目名 ｜ 品名(规格) ×N` → `品名(规格)`）。
