@@ -1,0 +1,262 @@
+// purchase_no.go —— 给一张「27发票收集」单找出它对应的**采购审批号**。
+//
+// 用户 2026-10-05 的要求：核对表加一列「关联采购审批号」——发票行要能指回采购审批
+// （那两张已核对的行没有提交人，只有靠这个才追得到是哪笔采购）。
+//
+// 两条路，按可靠度排序：
+//
+//	① 精确：本地 purchase_sync 记着"这张发票单是那笔采购代建的"
+//	   （invoice_instance_code → purchase_instance_code → 镜像行的「申请编号」）。
+//	② 唯一命中：本人**自建**的发票单没有本地链路，就用
+//	   「物资所属部门 + 图读金额」去「27采购申请表」里找 —— **必须唯一命中**，
+//	   否则留空（宁可空着，也不把发票挂到别人那笔采购上）。
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/coffee/finance-router/internal/config"
+	"github.com/coffee/finance-router/internal/feishu"
+	"github.com/coffee/finance-router/internal/store"
+)
+
+// purchaseCandidate 是"唯一命中"用的候选（来自 27采购申请表）。
+type purchaseCandidate struct {
+	Serial     string // 申请编号（如 202609070001）
+	Group      string // 项目组
+	Amount     float64
+	DetailName string
+}
+
+// resolvePurchaseApprovalNo 就地写入 m.Meta.PurchaseNo（拿不到就留空）。
+//
+// 失败不报错、不中断抽取：这一列是"溯源锦上添花"，不该让整个抽取失败。
+func resolvePurchaseApprovalNo(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	db *store.DB, m *Manifest) {
+
+	if m == nil || m.Meta == nil || m.Meta.PurchaseNo != "" {
+		return
+	}
+
+	// ① 精确链路：本地库记得这张发票单是谁代建的
+	if serial := purchaseNoFromDB(ctx, cfg, c, db, m.InstanceCode); serial != "" {
+		m.Meta.PurchaseNo = serial
+		fmt.Printf("      · 关联采购审批号 = %s（本地 purchase_sync 直连）\n", serial)
+		return
+	}
+
+	// ② 唯一命中：部门 + 图读金额
+	group := firstGroup(m.Meta.Departments, cfg)
+	amount := invoiceAmountYuan(m)
+	if group == "" || amount == 0 {
+		return
+	}
+	cands, err := loadPurchaseCandidates(ctx, cfg, c)
+	if err != nil || len(cands) == 0 {
+		return
+	}
+	serial, ok := matchPurchaseCandidate(cands, group, amount, detailNameOf(m))
+	if !ok {
+		return
+	}
+	m.Meta.PurchaseNo = serial
+	fmt.Printf("      · 关联采购审批号 = %s（部门 %s + 金额 %.2f 唯一命中）\n", serial, group, amount)
+}
+
+// purchaseNoFromDB 走本地库的精确链路：发票实例 → 采购实例 → 镜像行申请编号。
+//
+// 为什么读镜像行而不是重新解析审批实例：purchase_sync 里没存申请编号，
+// 而镜像行是连接器写的、一定有这一列（`申请编号`）。读一行最便宜。
+func purchaseNoFromDB(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	db *store.DB, invoiceInstance string) string {
+
+	if db == nil || invoiceInstance == "" || c == nil || cfg == nil {
+		return ""
+	}
+	p, ok, err := db.PurchaseByInvoice(ctx, invoiceInstance)
+	if err != nil || !ok {
+		return ""
+	}
+	if p.MirrorRecordID == "" {
+		return ""
+	}
+	base, ok := cfg.Base(config.BaseFlow)
+	if !ok || base.AppToken == "" {
+		return ""
+	}
+	tbl := cfg.Table(config.BaseFlow, "purchase")
+	if tbl == "" {
+		return ""
+	}
+	rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, p.MirrorRecordID)
+	if err != nil {
+		fmt.Printf("      ⚠ 读镜像行 %s 失败（关联采购审批号留空）: %v\n", p.MirrorRecordID, err)
+		return ""
+	}
+	return urlText(rec.Fields[cfg.Field("purchase", "apply_link")])
+}
+
+// loadPurchaseCandidates 读「27采购申请表」全部行（26 行量级，一次调用）。
+func loadPurchaseCandidates(ctx context.Context, cfg *config.Config, c *feishu.Client) ([]purchaseCandidate, error) {
+	base, ok := cfg.Base(config.BasePurchaseRequest)
+	if !ok || base.AppToken == "" {
+		return nil, fmt.Errorf("配置缺少 bases.purchase_request")
+	}
+	tbl := cfg.Table(config.BasePurchaseRequest, "request")
+	if tbl == "" {
+		return nil, fmt.Errorf("配置缺少 bases.purchase_request.tables.request")
+	}
+	F := func(k string) string { return cfg.Field("purchase", k) }
+	recs, err := c.SearchBitableRecordsAll(ctx, base.AppToken, tbl, feishu.SearchOptions{
+		PageSize:   500,
+		FieldNames: []string{F("apply_link"), F("group"), F("detail_amount"), F("detail_name")},
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]purchaseCandidate, 0, len(recs))
+	for _, r := range recs {
+		serial := urlText(r.Fields[F("apply_link")])
+		if serial == "" {
+			continue
+		}
+		out = append(out, purchaseCandidate{
+			Serial:     serial,
+			Group:      textOfField(r.Fields[F("group")]),
+			Amount:     floatVal(r.Fields[F("detail_amount")]),
+			DetailName: textOfField(r.Fields[F("detail_name")]),
+		})
+	}
+	return out, nil
+}
+
+// matchPurchaseCandidate 在候选里按（项目组 + 金额）找**唯一**一笔。
+//
+// 多笔同组同金额时，用费用明细名做最后一道收敛（字符串包含，任一方向）。
+// 还是不唯一 → 不猜，返回 false。
+func matchPurchaseCandidate(cands []purchaseCandidate, group string, amount float64,
+	detailName string) (string, bool) {
+
+	var hits []purchaseCandidate
+	for _, c := range cands {
+		if c.Group != group {
+			continue
+		}
+		if !amountEqual(c.Amount, amount) {
+			continue
+		}
+		hits = append(hits, c)
+	}
+	if len(hits) == 1 {
+		return hits[0].Serial, true
+	}
+	if len(hits) > 1 && detailName != "" {
+		// ① 先用**完全相等**（最可靠：代建时写的就是 <费用明细名>-采购审批）
+		var exact []purchaseCandidate
+		for _, c := range hits {
+			if c.DetailName != "" && strings.EqualFold(strings.TrimSpace(c.DetailName), detailName) {
+				exact = append(exact, c)
+			}
+		}
+		if len(exact) == 1 {
+			return exact[0].Serial, true
+		}
+		// ② 再退到"包含"关系，但要求**最具体的那一条严格更长**
+		//    （否则 "mgn9滑块" 会同时命中 "mgn9滑块加长版"，等于没收敛）
+		var narrowed []purchaseCandidate
+		for _, c := range hits {
+			if c.DetailName == "" {
+				continue
+			}
+			if strings.Contains(detailName, c.DetailName) || strings.Contains(c.DetailName, detailName) {
+				narrowed = append(narrowed, c)
+			}
+		}
+		if best, ok := mostSpecific(narrowed); ok {
+			return best, true
+		}
+	}
+	return "", false
+}
+
+// mostSpecific 在一组候选里挑"品名最具体"的那一条：只有当最长的那条
+// **严格长于**其余全部（且唯一）时才认，否则返回 false（不猜）。
+func mostSpecific(cands []purchaseCandidate) (string, bool) {
+	if len(cands) == 0 {
+		return "", false
+	}
+	best := cands[0]
+	strictlyLonger := true
+	for _, c := range cands[1:] {
+		switch {
+		case len([]rune(c.DetailName)) > len([]rune(best.DetailName)):
+			best = c
+			strictlyLonger = true
+		case c.DetailName == best.DetailName || len([]rune(c.DetailName)) == len([]rune(best.DetailName)):
+			strictlyLonger = false
+		}
+	}
+	if len(cands) == 1 || strictlyLonger {
+		return best.Serial, true
+	}
+	return "", false
+}
+
+// amountEqual 金额比较：元为单位，容忍 1 分（与 config.matching 的口径一致）。
+func amountEqual(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < 0.005
+}
+
+// firstGroup 取「物资所属部门」的第一个（表单是多选，这里只拿第一个当项目组）。
+func firstGroup(depts []string, cfg *config.Config) string {
+	for _, d := range depts {
+		if d = strings.TrimSpace(d); d != "" {
+			return d
+		}
+	}
+	return ""
+}
+
+// invoiceAmountYuan 取本单第一张发票的图读金额（元）。
+func invoiceAmountYuan(m *Manifest) float64 {
+	for _, f := range m.Files {
+		if f.Kind != "invoice" {
+			continue
+		}
+		if cents := evidenceAmountCent(&f); cents != nil {
+			return float64(*cents) / 100
+		}
+	}
+	return 0
+}
+
+// detailNameOf 取本单可用于收敛的"品名"：优先表单里的物资名称，否则用发票销方之外的
+// 信息都没有 —— 返回空串表示没有可用的品名。
+func detailNameOf(m *Manifest) string {
+	if m.Meta == nil {
+		return ""
+	}
+	if n := strings.TrimSpace(m.Meta.MaterialName); n != "" {
+		return n
+	}
+	// 「27发票收集」表单没有「物资名称」控件，只有「名称（选填，采购提示）」——
+	// 代建时我们往里写的是 <费用明细名>-采购审批，正好可以用来收敛。
+	return strings.TrimSpace(m.Meta.InvoiceNameHint)
+}
+
+// evidenceAmountCent 从抽取结果里取含税金额（分）。精确通道优先（它是确定性的）。
+func evidenceAmountCent(f *FileMeta) *int64 {
+	if f.Exact != nil && f.Exact.AmountCent != nil {
+		return f.Exact.AmountCent
+	}
+	if f.OCR != nil && f.OCR.AmountInclTaxCent != nil {
+		return f.OCR.AmountInclTaxCent
+	}
+	return nil
+}

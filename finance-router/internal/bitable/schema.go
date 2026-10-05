@@ -110,9 +110,16 @@ func ReviewTable() Table {
 		//   它同时也是人核对时最常拿来对照原图的字段。
 		{Name: "发票号码", Type: TypeText, Note: "★ 幂等键之一，勿删", SourceOfTruth: "image"},
 		{Name: "申请编号", Type: TypeURL, Note: "点开直达审批原单（溯源用；图片本身在附件列）", SourceOfTruth: "feishu"},
+		// ★ 2026-10-05 用户要求新增：这张发票收集单对应**哪笔采购审批**（申请编号）。
+		//   为什么需要：本人自建的发票单可能没填「购买人」，光看这张表追不到是哪笔采购。
+		//   取值见 pipeline/purchase_no.go：本地 purchase_sync 直连优先，
+		//   否则用「物资所属部门 + 图读金额」在采购申请表里**唯一命中**。
+		{Name: "关联采购审批号", Type: TypeText, SourceOfTruth: "local"},
 		{Name: "申请状态", Type: TypeSingleSelect, Options: RealApprovalStatus, SourceOfTruth: "feishu"},
 		{Name: "发起时间", Type: TypeDate, DateFmt: "yyyy-MM-dd HH:mm", SourceOfTruth: "feishu"},
-		{Name: "发起人", Type: TypeText, SourceOfTruth: "feishu"},
+		// ★ 2026-10-05：线上这一列是**人员**（type 11），本契约同步改过来。
+		//   写姓名字符串会被拒（1254066 UserFieldConvFail），必须写 ID 数组。
+		{Name: "发起人", Type: TypeUser, SourceOfTruth: "feishu"},
 		{Name: "发起人部门", Type: TypeText, SourceOfTruth: "feishu"},
 
 		{Name: "物资所属部门", Type: TypeMultiSelect, Options: RealDepartments, SourceOfTruth: "form"},
@@ -166,7 +173,7 @@ func IntegratedTable() Table {
 		"购买人": true, "资金来源": true, "是否为支付宝付款": true,
 		"图读金额(元)": true, "图读税额(元)": true, "图读日期": true, "销方名称": true,
 		"发票": true, "订单截图": true, "付款记录": true,
-		"审核备注": true,
+		"审核备注": true, "关联采购审批号": true,
 	}
 	var f []Field
 	for _, x := range src.Fields {

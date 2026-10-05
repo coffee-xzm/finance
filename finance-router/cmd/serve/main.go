@@ -651,8 +651,10 @@ func (s *service) process(ctx context.Context, j job) {
 	// ★ 审批「已通过」= 新状态机的终点（docs/30-review/33 §4）：
 	//   把该实例所有行标为「通过」并归档。**不再**在每次新审批时扫全表。
 	if approved {
-		if !hasSub {
-			// 少见但可能：只收到 APPROVED（漏了 PENDING）。先补齐抽取+落表。
+		// 少见但可能：只收到 APPROVED（漏了 PENDING）→ 先补齐抽取+落表。
+		// ★ 还有一类：代建空单被本人补齐附件后**直接通过**（审批人一同意就结束），
+		//   本地只有那次"空单抽取"的证据 —— 也要重抽，否则这一单永远是"缺件"。
+		if !hasSub || s.hasUncollectedAttachments(ctx, j.InstanceCode) {
 			if err := s.ingest(ctx, j); err != nil {
 				return
 			}
@@ -668,10 +670,19 @@ func (s *service) process(ctx context.Context, j job) {
 		return
 	}
 
-	// 已经处理过（本地库里有该实例）→ 不重复下载与识别
-	if hasSub {
+	// 已经处理过（本地库里有该实例）→ 不重复下载与识别。
+	//
+	// ★ 例外（2026-10-05 修）：**代建空单被本人补齐后重提**。
+	//   代建（预填 + 退回到发起）时就会来一次事件，那时单一无附件，
+	//   抽取结果就是"缺件"；本人补齐发票后重提**又来一次事件**，
+	//   若在这里一律跳过，那一行永远停在缺件（核对表里 3 行就是这样）。
+	//   判据与补漏扫描同一套：本地**一条证据都没有** + 表单里现在**有附件**。
+	if hasSub && !s.hasUncollectedAttachments(ctx, j.InstanceCode) {
 		fmt.Printf("  = 实例 %s 已处理过，跳过\n", short(j.InstanceCode))
 		return
+	}
+	if hasSub {
+		fmt.Printf("  ⟳ 实例 %s 本地无证据但表单已有附件 → 重新抽取\n", short(j.InstanceCode))
 	}
 
 	fmt.Printf("  ▶ 处理实例 %s（%s）…\n", short(j.InstanceCode), store.StateWord(j.Status))

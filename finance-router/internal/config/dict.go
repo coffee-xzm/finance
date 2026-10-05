@@ -125,6 +125,8 @@ func DefaultDict() Dict {
 			// 报销核对（源表）+ 报销整合（归档表）
 			BaseReview: {
 				"instance_no":    "审批实例号",
+				// 2026-10-05 新增：这张发票收集单对应哪笔采购审批（申请编号）
+				"purchase_approval_no": "关联采购审批号",
 				"invoice_no":     "发票号码",
 				"applink":        "申请编号",
 				"apply_status":   "申请状态",

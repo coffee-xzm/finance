@@ -94,14 +94,29 @@ func FinalizeApproved(ctx context.Context, cfg *config.Config, instanceCode stri
 		pass = "通过"
 	}
 	header := cfg.Field(config.BaseReview, "human_review")
+	// ★ 2026-10-05：顺手把「申请状态」也回写。原来它只在**提交那一刻**写一次，
+	//   审批通过后表里永远显示"审批中"（用户报的第 4 个数据问题）。
+	statusHeader := cfg.Field(config.BaseReview, "apply_status")
+	approvedWord := store.StateWord("APPROVED")
 	for _, r := range rows {
+		upd := map[string]any{header: pass}
+		if statusHeader != "" && approvedWord != "" {
+			upd[statusHeader] = approvedWord
+		}
 		if err := client.UpdateBitableRecord(ctx, appToken,
-			cfg.Table(config.BaseReview, "review"), r.RecordID,
-			map[string]any{header: pass}); err != nil {
+			cfg.Table(config.BaseReview, "review"), r.RecordID, upd); err != nil {
 			return fmt.Errorf("回写人工审核失败 record=%s: %w", r.RecordID, err)
 		}
 	}
-	fmt.Printf("  ✓ 实例 %s 审批通过 → %d 行标记「%s」\n", short(instanceCode), len(rows), pass)
+	// 本地库的申请状态也一起纠正（否则 refresh-meta / 重跑 sync 会把旧状态写回去）
+	if db, derr := store.Open(cfg.Paths.DB); derr == nil {
+		if err := db.SetSubmissionStatus(ctx, instanceCode, approvedWord); err != nil {
+			fmt.Printf("  ⚠ 本地库状态回写失败: %v\n", err)
+		}
+		_ = db.Close()
+	}
+	fmt.Printf("  ✓ 实例 %s 审批通过 → %d 行标记「%s」（申请状态→%s）\n",
+		short(instanceCode), len(rows), pass, approvedWord)
 
 	// 归档（只收 人工审核=通过 且 未归档 的行；幂等）
 	if err := RunArchive(ArchiveOptions{CfgPath: cfg.Path}); err != nil {

@@ -76,7 +76,8 @@ const submissionCols = `instance_code, approval_code, approval_name, status,
 	applicant, applicant_dept, material_type, material_name, buyer, fund_source,
 	amount_cent, tax_cent, invoice_date, seller, verdict,
 	applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
-	dachuang, remark, form_problem, leftover_json`
+	dachuang, remark, form_problem, leftover_json, applicant_oid,
+	purchase_approval_no`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的公共部分。
 type rowScanner interface {
@@ -93,7 +94,8 @@ func scanSubmission(sc rowScanner) (Submission, error) {
 		&s.Applicant, &s.ApplicantDept, &s.MaterialType, &s.MaterialName, &s.Buyer,
 		&s.FundSource, &s.AmountCent, &s.TaxCent, &invoiceDate, &s.Seller, &s.Verdict,
 		&s.Applink, &s.StartTimeMS, &s.ApplicantDeptID, &deptsJSON, &s.IsAlipay,
-		&s.Dachuang, &s.Remark, &s.FormProblem, &leftoverJSON)
+		&s.Dachuang, &s.Remark, &s.FormProblem, &leftoverJSON,
+		&s.ApplicantOID, &s.PurchaseApprovalNo)
 	if err != nil {
 		return s, err
 	}
@@ -110,16 +112,32 @@ func (d *DB) UpdateSubmissionMeta(ctx context.Context, s Submission) error {
 	_, err := d.sql.ExecContext(ctx, `UPDATE submission SET
 		approval_name=?, status=?, applicant=?, applicant_dept=?, applicant_dept_id=?,
 		material_type=?, material_name=?, buyer=?, fund_source=?, is_alipay=?,
-		dachuang=?, remark=?, applink=?, start_time_ms=?, departments_json=?, updated_at=?
+		dachuang=?, remark=?, applink=?, start_time_ms=?, departments_json=?,
+		applicant_oid=?, purchase_approval_no=?, updated_at=?
 		WHERE instance_code=?`,
 		s.ApprovalName, s.Status, s.Applicant, s.ApplicantDept, s.ApplicantDeptID,
 		s.MaterialType, s.MaterialName, s.Buyer, s.FundSource, s.IsAlipay,
-		s.Dachuang, s.Remark, s.Applink, s.StartTimeMS, jsonList(s.Departments), now(),
+		s.Dachuang, s.Remark, s.Applink, s.StartTimeMS, jsonList(s.Departments),
+		s.ApplicantOID, s.PurchaseApprovalNo, now(),
 		s.InstanceCode)
 	if err != nil {
 		return fmt.Errorf("回写 submission 元信息: %w", err)
 	}
 	return d.audit(ctx, s.InstanceCode, "refresh_meta", "从审批单刷新表单字段")
+}
+
+// SetSubmissionStatus 只回写某实例的申请状态（审批通过时用）。
+//
+// 为什么单独开一个：核对表的「申请状态」原来只在**提交那一刻**写一次，
+// 之后审批通过了也永远显示"审批中"（2026-10-05 发现的第三个 bug）。
+func (d *DB) SetSubmissionStatus(ctx context.Context, instanceCode, status string) error {
+	if instanceCode == "" {
+		return nil
+	}
+	_, err := d.sql.ExecContext(ctx,
+		`UPDATE submission SET status=?, updated_at=? WHERE instance_code=?`,
+		status, now(), instanceCode)
+	return err
 }
 
 // EvidenceOf 读出某实例的全部证据行（含本地图路径与配对键）。

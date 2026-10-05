@@ -68,6 +68,7 @@ func carryFields(cfg *config.Config) []string {
 	return []string{
 		cfg.Field(config.BaseReview, "instance_no"),
 		cfg.Field(config.BaseReview, "invoice_no"),
+		cfg.Field(config.BaseReview, "purchase_approval_no"),
 		cfg.Field(config.BaseReview, "applink"),
 		cfg.Field(config.BaseReview, "departments"),
 		cfg.Field(config.BaseReview, "material_type"),

@@ -408,7 +408,16 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 	if r.Sub.StartTimeMS != nil {
 		f[R("start_time")] = *r.Sub.StartTimeMS
 	}
-	setStr(R("applicant"), r.Sub.Applicant)
+	// ★ 「发起人」线上是**人员字段**（2026-10-05 实测 type=11）。
+	//   人员字段必须写 ID 数组：写姓名字符串会被飞书拒（1254066 UserFieldConvFail），
+	//   而且是**整条记录**被拒 —— 新行根本落不了表。拿不到 ID 就干脆不写这一列
+	//   （空着是诚实的，写坏了是把整行弄丢）。
+	if oid := strings.TrimSpace(r.Sub.ApplicantOID); oid != "" {
+		f[R("applicant")] = []map[string]any{{"id": oid}}
+	} else if r.Sub.Applicant != "" {
+		fmt.Printf("  ⚠ 实例 %s 没有提交人 open_id，跳过「发起人」列（姓名=%q）\n",
+			short(r.Sub.InstanceCode), r.Sub.Applicant)
+	}
 	setStr(R("applicant_dept"), r.Sub.ApplicantDept)
 	if len(r.Sub.Departments) > 0 {
 		f[R("departments")] = r.Sub.Departments
@@ -424,6 +433,8 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 	// 配对键（订单号/支付宝交易号）、分组序号、号码来源都是中间产物 ——
 	// 它们要表达的意思已经合并进「差异说明」的一句话里，不再单列。
 	setStr(R("invoice_no"), r.InvoiceNo)
+	// 关联采购审批号：这张发票单对应哪笔采购审批（2026-10-05 用户要求的新列）
+	setStr(R("purchase_approval_no"), r.Sub.PurchaseApprovalNo)
 
 	// ── 图读结果（以本行发票为准）──
 	inv := firstEvidence(r.InvoiceEvs)

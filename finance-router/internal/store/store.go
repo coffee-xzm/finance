@@ -140,12 +140,18 @@ type Submission struct {
 	Applink         string
 	StartTimeMS     *int64
 	ApplicantDeptID string
-	Departments     []string
-	IsAlipay        string
-	Dachuang        string
-	Remark          string
-	FormProblem     string
-	Leftover        []string // 没配上分组的单据（slot:index），落表时标为待人工
+	// ApplicantOID 是**审批实例提交人**的 open_id（人员字段要用 ID 写，不能写姓名）。
+	// 见 migrations/0010 与 pipeline.sync。
+	ApplicantOID string
+	// PurchaseApprovalNo 是这张发票收集单对应的**采购审批号**（申请编号，
+	// 如 202609070001），落进核对表的「关联采购审批号」列。
+	PurchaseApprovalNo string
+	Departments        []string
+	IsAlipay           string
+	Dachuang           string
+	Remark             string
+	FormProblem        string
+	Leftover           []string // 没配上分组的单据（slot:index），落表时标为待人工
 }
 
 // Evidence 是一行证据（一张图）。
@@ -222,8 +228,9 @@ func (d *DB) SaveInstanceWithGroups(ctx context.Context, s Submission, evs []Evi
 			applicant, applicant_dept, material_type, material_name, buyer, fund_source,
 			amount_cent, tax_cent, invoice_date, seller, verdict, first_seen_at, updated_at,
 			applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
-			dachuang, remark, form_problem, leftover_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			dachuang, remark, form_problem, leftover_json, applicant_oid,
+			purchase_approval_no)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(instance_code) DO UPDATE SET
 			status=excluded.status, applicant=excluded.applicant,
 			applicant_dept=excluded.applicant_dept,
@@ -236,12 +243,15 @@ func (d *DB) SaveInstanceWithGroups(ctx context.Context, s Submission, evs []Evi
 			applicant_dept_id=excluded.applicant_dept_id,
 			departments_json=excluded.departments_json, is_alipay=excluded.is_alipay,
 			dachuang=excluded.dachuang, remark=excluded.remark,
-			form_problem=excluded.form_problem, leftover_json=excluded.leftover_json`,
+			form_problem=excluded.form_problem, leftover_json=excluded.leftover_json,
+			applicant_oid=excluded.applicant_oid,
+			purchase_approval_no=excluded.purchase_approval_no`,
 		s.InstanceCode, s.ApprovalCode, s.ApprovalName, s.Status,
 		s.Applicant, s.ApplicantDept, s.MaterialType, s.MaterialName, s.Buyer, s.FundSource,
 		s.AmountCent, s.TaxCent, s.InvoiceDate, s.Seller, s.Verdict, t, t,
 		s.Applink, s.StartTimeMS, s.ApplicantDeptID, deptsJSON, s.IsAlipay,
-		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON); err != nil {
+		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON, s.ApplicantOID,
+		s.PurchaseApprovalNo); err != nil {
 		return fmt.Errorf("写入 submission: %w", err)
 	}
 

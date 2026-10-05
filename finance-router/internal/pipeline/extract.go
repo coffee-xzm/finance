@@ -99,20 +99,25 @@ type FileMeta struct {
 // InstanceMeta 是审批实例的业务元信息（来自审批表单，非图片识别）。
 // 这些是"人看得懂"的字段，最终写进多维表格给人工复核。
 type InstanceMeta struct {
-	ApprovalName    string   `json:"approval_name"`
-	Status          string   `json:"status"`      // 申请状态
-	StartTime       string   `json:"start_time"`  // 毫秒时间戳
-	Applicant       string   `json:"applicant"`   // 发起人姓名（取自表单"购买人"）
-	Departments     []string `json:"departments"` // 物资所属部门（多选）
-	MaterialType    string   `json:"material_type"`
-	MaterialName    string   `json:"material_name"`
-	Buyer           string   `json:"buyer"`
-	ApplicantDept   string   `json:"applicant_dept"`    // 发起人部门名称
-	ApplicantDeptID string   `json:"applicant_dept_id"` // 发起人部门 open_department_id（od-…）
-	FundSource      string   `json:"fund_source"`
-	Dachuang        string   `json:"dachuang"`  // 是否走大创资金报销
-	IsAlipay        string   `json:"is_alipay"` // 是否为支付宝付款（新表单）
-	Remark          string   `json:"remark"`
+	ApprovalName string   `json:"approval_name"`
+	Status       string   `json:"status"`        // 申请状态
+	StartTime    string   `json:"start_time"`    // 毫秒时间戳
+	Applicant    string   `json:"applicant"`     // 提交人姓名（★ 2026-10-05 起 = 审批实例提交人）
+	ApplicantOID string   `json:"applicant_oid"` // 提交人 open_id（人员字段只能写 ID）
+	PurchaseNo   string   `json:"purchase_no"`   // 关联采购审批号（申请编号，如 202609070001）
+	Departments  []string `json:"departments"`   // 物资所属部门（多选）
+	MaterialType string   `json:"material_type"`
+	MaterialName string   `json:"material_name"`
+	// InvoiceNameHint 是发票收集单的「名称（选填，采购提示）」——代建时写的是
+	// <费用明细名>-采购审批，用来给"关联采购审批号"的匹配做收敛（见 purchase_no.go）。
+	InvoiceNameHint string `json:"invoice_name_hint"`
+	Buyer           string `json:"buyer"`
+	ApplicantDept   string `json:"applicant_dept"`    // 发起人部门名称
+	ApplicantDeptID string `json:"applicant_dept_id"` // 发起人部门 open_department_id（od-…）
+	FundSource      string `json:"fund_source"`
+	Dachuang        string `json:"dachuang"`  // 是否走大创资金报销
+	IsAlipay        string `json:"is_alipay"` // 是否为支付宝付款（新表单）
+	Remark          string `json:"remark"`
 	// Applink 指向审批原单；instanceId 可直接用 instance_code（官方文档确认），
 	// 因此这条链接长期有效，适合放进多维表格给人点。
 	Applink string `json:"applink"`
@@ -279,6 +284,8 @@ func run(opts Options) error {
 		meta := buildMeta(cfg, code, detail, widgets)
 		// 购买人是 contact 控件：拿到的是用户 ID 时要换成姓名。
 		resolveBuyerName(ctx, client, meta)
+		// 提交人姓名（发起人列现在按人员字段写 ID，这个名字只给本地库/日志看）
+		resolveApplicantName(ctx, client, meta)
 		m := Manifest{
 			InstanceCode: code, Status: "OK",
 			At:   time.Now().Format(time.RFC3339),
@@ -412,6 +419,9 @@ func run(opts Options) error {
 			m.Grouping = runGroup(m.Files, formOf(m.Meta.IsAlipay), cfg.Matching.AmountToleranceCent)
 			printGrouping(m.Grouping)
 		}
+
+		// 关联采购审批号：有本地链路就直连，否则用（部门+金额）唯一命中
+		resolvePurchaseApprovalNo(ctx, cfg, client, db, &m)
 
 		// ★ 入库：命中 sha256 唯一索引 → 判定为"重复报销"并拦截
 		if err := saveToDB(ctx, db, &m); err != nil {
@@ -1102,6 +1112,10 @@ func buildMeta(cfg *config.Config, code string, detail *feishu.InstanceDetail, w
 		ApprovalName: detail.ApprovalName,
 		Status:       detail.Status,
 		StartTime:    detail.StartTime,
+		// ★ 提交人 = 审批实例的发起人（detail.OpenID），**不是**表单里的「购买人」。
+		//   2026-10-05 用户报「已核对的后两条没有提交人」：那两张单是本人自建的，
+		//   表单「购买人」没选，而旧代码把 发起人 等同于 购买人 → 两个字段一起空。
+		ApplicantOID: detail.OpenID,
 		// ★ 发起人部门**不要**用 detail.DepartmentID 兜底。
 		//
 		// 那个值是 open_department_id / 自定义部门 ID（形如 od-… 或一串哈希），
@@ -1128,15 +1142,19 @@ func buildMeta(cfg *config.Config, code string, detail *feishu.InstanceDetail, w
 			m.MaterialType = jsonRawToString(w.Value)
 		case hasAny(w.Name, "物资名称"):
 			m.MaterialName = jsonRawToString(w.Value)
+		case hasAny(w.Name, "名称（选填"):
+			m.InvoiceNameHint = jsonRawToString(w.Value)
 		case hasAny(w.Name, "购买人"):
 			// 「购买人」在新表单里是 **contact 控件**，值给的是用户 ID 而不是人名。
 			//
 			// ★ 用**控件类型**判断，不要靠"长得像不像 ID"猜：
 			//   实测 contact 的值是 ["u7x2k9qz"] —— 8 位、既不是 ou_ 开头、也不长，
 			//   任何"长度/前缀"启发式都会把它当成人名直接写进表。
+			//
+			// ★ 不要再把 发起人 抄成 购买人（2026-10-05 改）：发起人 = 实例提交人，
+			//   购买人 = 这个控件；两者可以不同，也可以是空。
 			m.Buyer = personValue(w.Value)
 			m.buyerIsID = w.Type == "contact"
-			m.Applicant = m.Buyer
 		case hasAny(w.Name, "资金来源"):
 			m.FundSource = jsonRawToString(w.Value)
 		case hasAny(w.Name, "是否走大创资金报销"):
@@ -1227,14 +1245,27 @@ func resolveBuyerName(ctx context.Context, c *feishu.Client, m *InstanceMeta) {
 	}
 	id := m.Buyer
 	if name, err := c.GetUserName(ctx, id); err == nil && name != "" {
-		m.Buyer, m.Applicant = name, name
+		m.Buyer = name
 		return
 	}
 	fmt.Printf("      ⚠ 购买人只拿到用户 ID %s，姓名解析失败（缺 contact:user.base:readonly），留空\n", id)
 	m.Buyer = ""
-	if looksLikeUserID(m.Applicant) {
-		m.Applicant = ""
+}
+
+// resolveApplicantName 把提交人 open_id 换成姓名。
+//
+// 只用于**本地库与日志**展示：落表时「发起人」是人员字段，写的是 ID 数组。
+// 换不到就留空 —— 空是诚实的。
+func resolveApplicantName(ctx context.Context, c *feishu.Client, m *InstanceMeta) {
+	if m == nil || m.ApplicantOID == "" {
+		return
 	}
+	if name, err := c.GetUserName(ctx, m.ApplicantOID); err == nil && name != "" {
+		m.Applicant = name
+		return
+	}
+	fmt.Printf("      ⚠ 提交人 %s 姓名解析失败（缺 contact:user.base:readonly），本地库留空\n",
+		m.ApplicantOID)
 }
 
 // hasAny 判断控件名是否包含任一关键字（新表单的控件名带括号说明）。
@@ -1465,6 +1496,8 @@ func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
 		// 表单元信息：同步「报销核对」需要它们才能填满一行
 		// （以前这些只存在 manifest.jsonl 里，而那个文件每次 extract 都被截断）。
 		sub.Applink = mt.Applink
+		sub.ApplicantOID = mt.ApplicantOID
+		sub.PurchaseApprovalNo = mt.PurchaseNo
 		sub.ApplicantDeptID = mt.ApplicantDeptID
 		sub.Departments = mt.Departments
 		sub.IsAlipay = mt.IsAlipay
