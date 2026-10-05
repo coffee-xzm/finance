@@ -111,6 +111,57 @@ func (d *DB) DeleteFlowRegister(ctx context.Context, instanceCode string) error 
 	return err
 }
 
+// KnownLedgerRecordIDs 返回"本服务写过的收支表行"的 record_id 集合，
+// 值是一句来源说明（purchase:<采购实例> / register:<登记单实例>）。
+//
+// 为什么需要：收支表里还有**人手工加的行**（历史导入、手工补记），它们没有
+// 本地留痕。一次性脚本 `cmd/invoice-backfill` 用这个差集判断"哪些行是本服务
+// 没管过的"，再给它们补开「27发票收集」。
+//
+// 口径：purchase_sync.ledger_record_ids（JSON 数组）+ flow_register.ledger_record_id。
+func (d *DB) KnownLedgerRecordIDs(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT purchase_instance_code, ledger_record_ids FROM purchase_sync
+		  WHERE ledger_record_ids <> ''`)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var code, ids string
+		if err := rows.Scan(&code, &ids); err != nil {
+			rows.Close()
+			return out, err
+		}
+		for _, id := range parseList(ids) {
+			if id != "" {
+				out[id] = "purchase:" + code
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	rows2, err := d.sql.QueryContext(ctx,
+		`SELECT instance_code, ledger_record_id FROM flow_register WHERE ledger_record_id <> ''`)
+	if err != nil {
+		return out, err
+	}
+	defer rows2.Close()
+	for rows2.Next() {
+		var code, id string
+		if err := rows2.Scan(&code, &id); err != nil {
+			return out, err
+		}
+		if _, exists := out[id]; !exists {
+			out[id] = "register:" + code
+		}
+	}
+	return out, rows2.Err()
+}
+
 // FlowRegistersOfPurchase 取某采购带出的全部登记单（按明细序号）。
 func (d *DB) FlowRegistersOfPurchase(ctx context.Context, purchaseInstanceCode string) ([]FlowRegisterSync, error) {
 	rows, err := d.sql.QueryContext(ctx, `

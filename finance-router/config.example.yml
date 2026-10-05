@@ -175,6 +175,44 @@ rules:
   invoice_progress_options: [待办, 已通过]
   invoice_progress_todo: "待办"
   invoice_progress_done: "已通过"
+  # ── 「27发票收集」表单的"从表格信息反推"映射（cmd/invoice-backfill 用）──
+  # 表里只有中文选项名，审批表单要内部 value（见下面 options.invoice_collect）。
+  # 没配的键**不填**（宁留空让人自己选，也不猜）。
+  # fund_source_map：收支表「金额来源」→ 发票单「资金来源」。
+  fund_source_map:
+    学校报销: "流动资金"
+    竞赛经费: "流动资金"
+    大创经费: "流动资金"
+    众筹资金（个人补贴）: "个人"
+    指导老师垫付: "老师垫付"
+  # material_type_map：收支表「科目 / 去向」→ 发票单「物资种类」。
+  # 只有语义明确的两项；「技术组物资 / 项目组物资」判不出物资种类，故意不映射。
+  material_type_map:
+    差旅相关: "差旅费用"
+    裁判系统赔款: "裁判系统相关"
+
+# 单选控件的**内部 value**（创建审批实例时单选必须传 value，不能传文字）。
+# 从审批定义读：GET /approval/v4/approvals/<approval_code> 的 form 段。
+# ★ 少一个 value，创建实例会报 1390001「控件的值不存在单选框的选项中」。
+options:
+  invoice_collect:
+    资金来源:
+      个人: "mtzuf8sr-mvm2wd5akv-0"
+      老师垫付: "mtzuf8sr-46q7o85kxbk-0"
+      流动资金: "munj42aw-w38wmwwwrn-1"
+    物资种类:
+      机械外购件: "mu0zueto-910vgz5pqx-0"
+      机械加工: "mu0zueto-b4if8f5w9cr-0"
+      电控物资: "mu0zueto-w8l16twb737-0"
+      外购工具: "mu0zulc2-0g8pb2igmr6k-1"
+      实验室建设: "mu0zulc2-o5ehph1j21m-3"
+      宣传物资: "mu0zulc2-rkqpdcq4yxh-5"
+      视觉物资: "mu0zulc2-nl03wwabrr-7"
+      差旅费用: "mu0zulc2-fptkpc1yev-9"
+      裁判系统相关: "mu0zulc2-m1meotpf70k-11"
+    是否为支付宝付款:
+      是: "mu0qbtq8-jdbrodratq8-0"
+      否: "mu0qbtq8-55q2zizlc3k-0"
 
 # 写表策略：只填空单元格；服务自有状态列例外（允许覆盖）
 write_policy:

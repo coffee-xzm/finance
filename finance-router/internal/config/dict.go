@@ -72,6 +72,18 @@ type Rules struct {
 	InvoiceProgressOptions []string `yaml:"invoice_progress_options"`
 	InvoiceProgressTodo    string   `yaml:"invoice_progress_todo"`
 	InvoiceProgressDone    string   `yaml:"invoice_progress_done"`
+
+	// ── 「27发票收集」表单的"从表格信息反推"映射（cmd/invoice-backfill 用）──
+	//
+	// 表里只有中文选项名，审批表单要的是内部 value（见 Options[invoice_collect]）。
+	// 两张映射表把"流水行的哪个选项"翻成"发票单的哪个选项"；
+	// **没配的键就不填**（宁留空让人自己选，也不猜）。
+	//
+	// FundSourceMap：流水行「金额来源」→ 发票单「资金来源」。
+	FundSourceMap map[string]string `yaml:"fund_source_map"`
+	// MaterialTypeMap：流水行「科目 / 去向」→ 发票单「物资种类」。
+	// 只有语义明确的两项在默认表里；项目组物资/技术组物资判不出「物资种类」，留空。
+	MaterialTypeMap map[string]string `yaml:"material_type_map"`
 }
 
 // WritePolicy 是写表策略。
@@ -222,7 +234,24 @@ func DefaultDict() Dict {
 		},
 		Options: map[string]map[string]map[string]string{
 			RoleInvoiceCollect: {
-				"资金来源":     {"个人": "mtzuf8sr-mvm2wd5akv-0", "老师垫付": "mtzuf8sr-46q7o85kxbk-0"},
+				// ★ 2026-10-05 照审批定义补全（`GET /approval/v4/approvals/<code>` 的 form）。
+				//   少一个 value，创建实例就会报 1390001「控件的值不存在单选框的选项中」。
+				"资金来源": {
+					"个人":   "mtzuf8sr-mvm2wd5akv-0",
+					"老师垫付": "mtzuf8sr-46q7o85kxbk-0",
+					"流动资金": "munj42aw-w38wmwwwrn-1",
+				},
+				"物资种类": {
+					"机械外购件":  "mu0zueto-910vgz5pqx-0",
+					"机械加工":   "mu0zueto-b4if8f5w9cr-0",
+					"电控物资":   "mu0zueto-w8l16twb737-0",
+					"外购工具":   "mu0zulc2-0g8pb2igmr6k-1",
+					"实验室建设":  "mu0zulc2-o5ehph1j21m-3",
+					"宣传物资":   "mu0zulc2-rkqpdcq4yxh-5",
+					"视觉物资":   "mu0zulc2-nl03wwabrr-7",
+					"差旅费用":   "mu0zulc2-fptkpc1yev-9",
+					"裁判系统相关": "mu0zulc2-m1meotpf70k-11",
+				},
 				"是否为支付宝付款": {"是": "mu0qbtq8-jdbrodratq8-0", "否": "mu0qbtq8-55q2zizlc3k-0"},
 			},
 			RolePurchase: {
@@ -267,6 +296,23 @@ func DefaultDict() Dict {
 			InvoiceProgressOptions: []string{"待办", "已通过"},
 			InvoiceProgressTodo:    "待办",
 			InvoiceProgressDone:    "已通过",
+			// 流水行「金额来源」→ 发票单「资金来源」。凭"钱从哪来"的语义对齐：
+			//   学校报销/竞赛经费/大创经费 = 队里账上的钱 → 流动资金
+			//   众筹资金（个人补贴）= 个人先出 → 个人
+			//   指导老师垫付 = 老师先出 → 老师垫付
+			// ★ 这是**推断**，dry-run 会把每条映射连同来源打出来，跑之前人过一眼。
+			FundSourceMap: map[string]string{
+				"学校报销":       "流动资金",
+				"竞赛经费":       "流动资金",
+				"大创经费":       "流动资金",
+				"众筹资金（个人补贴）": "个人",
+				"指导老师垫付":     "老师垫付",
+			},
+			// 流水行「科目 / 去向」→ 发票单「物资种类」。只放语义唯一的两项。
+			MaterialTypeMap: map[string]string{
+				"差旅相关":   "差旅费用",
+				"裁判系统赔款": "裁判系统相关",
+			},
 		},
 		// 部门名 → open_department_id：**刻意留空**。
 		//

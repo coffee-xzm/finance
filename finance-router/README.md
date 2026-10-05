@@ -27,6 +27,7 @@ finance-router/
 ├── cmd/bitable-init/    在指定文档里建好源表+整合表两张表
 ├── cmd/download-probe/  附件下载链路探测（P0 门禁：临时链接/权限/extra/字节数）
 ├── cmd/export/          按清单或视图导出附件 → 命名 → zip + manifest + 审计
+├── cmd/invoice-backfill/ 一次性补开「27发票收集」（手工转入的流水行；默认 dry-run）
 ├── internal/bitable/    表结构定义（字段类型编号已核实）+ 字段取值读取
 ├── internal/config/     配置加载（gopkg.in/yaml.v3）
 ├── internal/export/     选择性下载主流程（清单解析/下载/落盘/审计）
@@ -256,6 +257,28 @@ go run ./cmd/export -batches                                                    
 | **失败不静默**：空附件行 / 缺失字段 / 下载失败都单独统计 | `manifest.csv` + 汇总行 + `NO_ATTACHMENTS` 告警 |
 | **命名与插件共用一份契约** | `internal/naming` ↔ `bitable-plugin/src/core/naming.ts`，同跑 `testdata/naming-cases.json` |
 | **审计底账**（操作人/时间/事项） | `export_batch` + `export_item`（迁移 0006） |
+
+### 9. 补开「27发票收集」（一次性脚本，不是常驻功能）
+
+收支表里有一批**手工转入**的行（在表里、本地库没记录），从没走过"采购通过 → 代建发票单"，
+所以没人收到发票收集单。这个脚本按**流水行**给它们各建一张预填好的「27发票收集」并退回发起人。
+
+```bash
+# ★ 在机器人上跑（判据是生产本地库的差集）。默认 dry-run，不写任何东西
+go run ./cmd/invoice-backfill                 # 看全量计划
+go run ./cmd/invoice-backfill -limit 3
+go run ./cmd/invoice-backfill -only recXXXX -dry-run=false   # 先拿一行真跑
+go run ./cmd/invoice-backfill -dry-run=false  # 全量
+```
+
+| 纪律 | 落点 |
+|---|---|
+| 判据是**本地库差集**（`purchase_sync.ledger_record_ids` ∪ `flow_register.ledger_record_id`） | `store.KnownLedgerRecordIDs` |
+| 只填表格里**真有来源**的控件；填不出来就留空并打印理由 | `pipeline.renderBackfillForm` |
+| **幂等**（可重跑）：`uuid = invoice-backfill-<record_id>`，60012 = 已经建过 | `pipeline.BackfillInvoices` |
+| 建完立刻退回 START（已撤回态），让人补齐后自己提交 | `pipeline.rollbackToStart` |
+
+口径与已知限制见 `docs/30-review/37`。
 
 **为什么这条索引重要**：飞书多维表格**没有任何唯一索引能力**，
 "先查重再写入"在飞书上天然是 TOCTOU 竞态（两人同时提交同一张发票，两次查重都会通过）。
