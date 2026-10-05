@@ -58,6 +58,9 @@ type InvoiceBackfillOptions struct {
 	WithAttachments bool
 	// SubmitAs 覆盖提交人 user_id（默认用该行「关联人」换出来的 user_id）。
 	SubmitAs string
+	// GroupFromLedger 为真时「物资所属部门」只认收支表的「项目组」；
+	// 默认（false）优先用「27采购申请表」的「项目组」—— 那是审批表单里选的原始值。
+	GroupFromLedger bool
 	// ReportPath 非空时把结果写成 JSON（给人留痕）。
 	ReportPath string
 }
@@ -93,9 +96,20 @@ type ledgerBackfillRow struct {
 	FlowID     string // 流水审批ID 原文
 	RelatedOID string // 关联人 open_id（多维表格人员列默认给 open_id）
 	Related    string // 关联人显示名
+	// ApplySerial 是「🔗 关联申请单ID」的显示文本 = 申请编号（如 202609070001）。
+	// 用它把流水行对到「27采购申请表」——项目组/采购类别以采购审批填的为准。
+	ApplySerial string
 	// 附件 file_token
 	Screenshots []string
 	InvoiceTask []string
+}
+
+// purchaseRequestRow 是「27采购申请表」里我们关心的一行（只读快照）。
+type purchaseRequestRow struct {
+	RecordID     string
+	ProjectGroup string
+	Category     string // 采购类别
+	DetailName   string
 }
 
 // BackfillInvoices 是 cmd/invoice-backfill 的落地实现。
@@ -157,6 +171,13 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 	fmt.Println()
 
 	deptByName, _ := loadDepts(ctx, client, db, cfg)
+	prIndex, err := loadPurchaseRequestIndex(ctx, cfg, client)
+	if err != nil {
+		// 采购申请表读不到不该让脚本停下：退回"只用收支表的信息"，并把原因打出来
+		fmt.Printf("⚠ 读「27采购申请表」失败（改为只用收支表的信息）: %v\n", err)
+		prIndex = map[string]purchaseRequestRow{}
+	}
+	fmt.Printf("采购申请表索引 %d 个申请编号\n", len(prIndex))
 
 	report := make([]InvoiceBackfillRow, 0, len(targets)+len(skipped))
 	report = append(report, skipped...)
@@ -165,8 +186,19 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 		r := &targets[i]
 		item := rowBase(*r)
 
+		// 项目组：默认以采购申请表为准（审批表单里选的原始值），并对不一致给出告警
+		group, groupNote := resolveGroup(r.Group, r.ApplySerial, prIndex, opts.GroupFromLedger)
+		category := ""
+		if p, ok := prIndex[r.ApplySerial]; ok {
+			category = p.Category
+		}
+		if groupNote != "" {
+			// 只入报告；打印放到行头之后（否则这条告警看起来像属于上一行）
+			item.NotPrefilled = append(item.NotPrefilled, groupNote)
+		}
+
 		form, buyer, prefilled, notPrefilled, err := buildBackfillForm(ctx, cfg, client,
-			deptByName, r, opts)
+			deptByName, r, group, category, opts)
 		item.Submitter = buyer
 		item.Prefilled = prefilled
 		item.NotPrefilled = notPrefilled
@@ -180,6 +212,9 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 
 		fmt.Printf("[%d/%d] %s  %s  %.2f 元  %s\n", i+1, len(targets), r.RecordID,
 			r.Direction, r.Amount, trimNote(r.Note))
+		if groupNote != "" {
+			fmt.Printf("       ⚠ %s\n", groupNote)
+		}
 		for _, s := range prefilled {
 			fmt.Printf("       ✓ %s\n", s)
 		}
@@ -314,6 +349,9 @@ type backfillFormInput struct {
 	Note        string
 	Subject     string
 	AmountFrom  string
+	// Category 是「27采购申请表」的「采购类别」（匹配得到时非空）——
+	// 它比流水行的「科目 / 去向」更接近发票单要的「物资种类」。
+	Category string
 
 	// 附件：已转存成审批系统 file code 的列表；没有转存请求时留空。
 	WithAttachments bool
@@ -341,12 +379,14 @@ type backfillFormInput struct {
 //
 // 表格里没有对应来源的控件（订单截图 / 是否为支付宝付款）一律不写。
 func buildBackfillForm(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	deptByName map[string]string, r *ledgerBackfillRow, opts InvoiceBackfillOptions,
+	deptByName map[string]string, r *ledgerBackfillRow, group, category string,
+	opts InvoiceBackfillOptions,
 ) (form []map[string]any, buyer string, prefilled, notPrefilled []string, err error) {
 
 	in := backfillFormInput{
 		BuyerLabel:         r.Related,
-		Group:              r.Group,
+		Group:              group,
+		Category:           category,
 		Note:               r.Note,
 		Subject:            r.Subject,
 		AmountFrom:         r.AmountFrom,
@@ -449,15 +489,19 @@ func renderBackfillForm(cfg *config.Config, deptByName map[string]string,
 		}
 	}
 
-	// 物资种类 ← 科目 / 去向
+	// 物资种类 ← 采购申请的「采购类别」（优先）→ 流水行的「科目 / 去向」
 	if id := cfg.Control(role, "material_type"); id != "" {
-		if text := cfg.Dict.Rules.MaterialTypeMap[in.Subject]; text == "" {
-			notes = append(notes, fmt.Sprintf("物资种类：科目 %q 判不出（宁留空）", orDash(in.Subject)))
-		} else if val := cfg.OptionValue(role, "物资种类", text); val == "" {
+		text, src := materialTypeText(cfg, in.Category, in.Subject)
+		switch {
+		case text == "":
+			notes = append(notes, fmt.Sprintf(
+				"物资种类：采购类别 %q / 科目 %q 都判不出（宁留空）", orDash(in.Category), orDash(in.Subject)))
+		case cfg.OptionValue(role, "物资种类", text) == "":
 			notes = append(notes, fmt.Sprintf("物资种类：选项 %q 在字典里没有 value", text))
-		} else {
-			form = append(form, map[string]any{"id": id, "type": "radioV2", "value": val})
-			prefilled = append(prefilled, fmt.Sprintf("物资种类 = %s（科目=%s）", text, in.Subject))
+		default:
+			form = append(form, map[string]any{"id": id, "type": "radioV2",
+				"value": cfg.OptionValue(role, "物资种类", text)})
+			prefilled = append(prefilled, fmt.Sprintf("物资种类 = %s（%s）", text, src))
 		}
 	}
 
@@ -487,6 +531,104 @@ func renderBackfillForm(cfg *config.Config, deptByName map[string]string,
 	}
 
 	return form, prefilled, notes
+}
+
+// materialTypeText 决定发票单「物资种类」写什么，以及这句映射的来源说明。
+//
+// 顺序：采购申请的「采购类别」→ 流水行的「科目 / 去向」。
+// 前者是审批表单里选的，离"买的什么"更近；两者都可能判不出（返回空串）。
+func materialTypeText(cfg *config.Config, category, subject string) (text, source string) {
+	if category != "" {
+		if v := cfg.Dict.Rules.PurchaseCategoryMap[category]; v != "" {
+			return v, "采购类别=" + category
+		}
+	}
+	if subject != "" {
+		if v := cfg.Dict.Rules.MaterialTypeMap[subject]; v != "" {
+			return v, "科目=" + subject
+		}
+	}
+	return "", ""
+}
+
+// resolveGroup 决定「物资所属部门」用哪个项目组。
+//
+// 默认以「27采购申请表」的「项目组」为准（审批表单里选的原始值）；收支表里那一列
+// 可能是导入时手填错的 —— 2026-10-05 实测 3 行不一致（流水写"机械组"，
+// 审批表单其实是 无人机组/飞镖组）。不一致时返回一句告警，写进报告给人看。
+func resolveGroup(ledgerGroup, serial string, index map[string]purchaseRequestRow,
+	preferLedger bool) (group, note string) {
+
+	pr, matched := index[serial]
+	if preferLedger || !matched || pr.ProjectGroup == "" {
+		return ledgerGroup, ""
+	}
+	if ledgerGroup != "" && ledgerGroup != pr.ProjectGroup {
+		return pr.ProjectGroup, fmt.Sprintf(
+			"项目组不一致：收支表=%s，采购申请表=%s（申请编号 %s）→ 用采购申请表的",
+			ledgerGroup, pr.ProjectGroup, orDash(serial))
+	}
+	return pr.ProjectGroup, ""
+}
+
+// loadPurchaseRequestIndex 读「27采购申请表」，按「申请编号」的显示文本建索引。
+//
+// 读不到（没配 base / 没权限）不是致命错误：调用方会退回"只用收支表的信息"。
+func loadPurchaseRequestIndex(ctx context.Context, cfg *config.Config,
+	c *feishu.Client) (map[string]purchaseRequestRow, error) {
+
+	out := map[string]purchaseRequestRow{}
+	base, ok := cfg.Base(config.BasePurchaseRequest)
+	if !ok || base.AppToken == "" {
+		return out, fmt.Errorf("配置里没有 bases.purchase_request")
+	}
+	tbl := cfg.Table(config.BasePurchaseRequest, "request")
+	if tbl == "" {
+		return out, fmt.Errorf("配置里没有 bases.purchase_request.tables.request")
+	}
+	F := func(k string) string { return cfg.Field("purchase", k) }
+	recs, err := c.SearchBitableRecordsAll(ctx, base.AppToken, tbl,
+		feishu.SearchOptions{PageSize: 500,
+			FieldNames: []string{F("apply_link"), F("group"), F("category"), F("detail_name")}})
+	if err != nil {
+		return out, err
+	}
+	for _, r := range recs {
+		serial := urlText(r.Fields[F("apply_link")])
+		if serial == "" {
+			continue
+		}
+		out[serial] = purchaseRequestRow{
+			RecordID:     r.RecordID,
+			ProjectGroup: textOfField(r.Fields[F("group")]),
+			Category:     textOfField(r.Fields[F("category")]),
+			DetailName:   textOfField(r.Fields[F("detail_name")]),
+		}
+	}
+	return out, nil
+}
+
+// urlText 取 URL 单元格的显示文本（超链接字段的 text 段）。
+//
+// 用途：收支表「🔗 关联申请单ID」与服务写的采购申请表「申请编号」的 text
+// 都是**申请编号**（如 202609070001），可以据此把两张表对上。
+func urlText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var one struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &one) == nil && strings.TrimSpace(one.Text) != "" {
+		return strings.TrimSpace(one.Text)
+	}
+	var arr []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+		return strings.TrimSpace(arr[0].Text)
+	}
+	return ""
 }
 
 // backfillInvoiceName 从流水行备注里取"品名"再拼后缀。
@@ -627,6 +769,7 @@ func listLedgerBackfillRows(ctx context.Context, cfg *config.Config, c *feishu.C
 			AmountFrom: textOfField(f[F("amount_source")]),
 			FlowID:     string(f[F("flow_id")]),
 		}
+		r.ApplySerial = urlText(f[F("apply_link")])
 		r.RelatedOID, r.Related = personOfField(f[F("related_user")])
 		r.Screenshots = attachmentTokens(f[F("screenshots")])
 		r.InvoiceTask = attachmentTokens(f[F("invoice_task")])

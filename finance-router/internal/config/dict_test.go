@@ -52,6 +52,21 @@ func TestDictDefaults(t *testing.T) {
 	if got := c.OptionValue(RoleInvoiceCollect, "资金来源", "老师垫付"); got == "" {
 		t.Error("资金来源/老师垫付 的选项 value 缺失")
 	}
+	// 2026-10-05：cmd/invoice-backfill 要把表格信息反推成单选 value，
+	// 少一个 value 创建实例就报 1390001。
+	for _, opt := range []string{"流动资金"} {
+		if got := c.OptionValue(RoleInvoiceCollect, "资金来源", opt); got == "" {
+			t.Errorf("资金来源/%s 的选项 value 缺失", opt)
+		}
+	}
+	for _, opt := range []string{"机械外购件", "机械加工", "电控物资", "差旅费用", "裁判系统相关"} {
+		if got := c.OptionValue(RoleInvoiceCollect, "物资种类", opt); got == "" {
+			t.Errorf("物资种类/%s 的选项 value 缺失", opt)
+		}
+	}
+	if got := c.Dict.Rules.PurchaseCategoryMap["机械加工件"]; got != "机械加工" {
+		t.Errorf("采购类别映射默认值不对: %q", got)
+	}
 	// 「27-流水登记」的控件与选项（2026-09-21 新流程要用）
 	if c.Control(RoleLedgerRegister, "kind") == "" || c.Control(RoleLedgerRegister, "expense_amount") == "" {
 		t.Error("ledger_register 的类型/支出金额控件 id 缺失")

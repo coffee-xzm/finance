@@ -190,6 +190,13 @@ rules:
   material_type_map:
     差旅相关: "差旅费用"
     裁判系统赔款: "裁判系统相关"
+  # purchase_category_map：采购申请表的「采购类别」→ 发票单「物资种类」。
+  # 它是审批表单里选的，比「科目 / 去向」更接近"买的什么" → **优先用它**，
+  # 判不出时才退到 material_type_map。「其他」故意不映射。
+  purchase_category_map:
+    机械成品件: "机械外购件"
+    机械加工件: "机械加工"
+    电控物资: "电控物资"
 
 # 单选控件的**内部 value**（创建审批实例时单选必须传 value，不能传文字）。
 # 从审批定义读：GET /approval/v4/approvals/<approval_code> 的 form 段。

@@ -13,9 +13,9 @@ func backfillCfg() *config.Config {
 	c := &config.Config{}
 	c.Dict = config.DefaultDict()
 	c.Dict.DeptMap = map[string]string{
-		"视觉组":  "od-00000000000000000000000000000000",
-		"硬件组":  "od-11111111111111111111111111111111",
-		"重装组":  "od-22222222222222222222222222222222",
+		"视觉组": "od-00000000000000000000000000000000",
+		"硬件组": "od-11111111111111111111111111111111",
+		"重装组": "od-22222222222222222222222222222222",
 	}
 	return c
 }
@@ -85,10 +85,10 @@ func TestBackfillInvoiceName(t *testing.T) {
 	cases := map[string]string{
 		"pcb滑环验证物理连接的可靠性 | pcb滑环3路 ×1": "pcb滑环3路-采购审批",
 		"27赛季夏季招新传单制作 ｜ 传单制作 ×500":     "传单制作-采购审批",
-		"只有品名":                        "只有品名-采购审批",
-		"没有数量 | 大力马绳与皮筋":            "大力马绳与皮筋-采购审批",
-		"":                            "",
-		"   ":                         "",
+		"只有品名":           "只有品名-采购审批",
+		"没有数量 | 大力马绳与皮筋": "大力马绳与皮筋-采购审批",
+		"":               "",
+		"   ":            "",
 	}
 	for note, want := range cases {
 		if got := backfillInvoiceName(cfg, note); got != want {
@@ -148,6 +148,18 @@ func TestRenderBackfillForm(t *testing.T) {
 	if v, _ := byID[ctrl("material_type")]["value"].(string); v != cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", "差旅费用") {
 		t.Errorf("物资种类控件 = %v", byID[ctrl("material_type")])
 	}
+
+	// 采购类别在时优先于科目
+	in2 := in
+	in2.Category = "机械加工件"
+	form3, _, _ := renderBackfillForm(cfg, nil, in2, nil)
+	for _, f := range form3 {
+		if f["id"] == ctrl("material_type") {
+			if v, _ := f["value"].(string); v != cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", "机械加工") {
+				t.Errorf("采购类别优先没生效，物资种类 = %v", f["value"])
+			}
+		}
+	}
 	if len(prefilled) != 5 {
 		t.Errorf("prefilled 说明应有 5 条，实际 %v", prefilled)
 	}
@@ -165,6 +177,63 @@ func TestRenderBackfillForm(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("理由里缺 %q：%v", want, notes2)
 		}
+	}
+}
+
+// TestMaterialTypeText 物资种类的优先级：采购申请的「采购类别」优先于流水行的「科目」。
+func TestMaterialTypeText(t *testing.T) {
+	cfg := backfillCfg()
+	cases := []struct{ category, subject, want, src string }{
+		{"机械加工件", "技术组物资", "机械加工", "采购类别"},
+		{"机械成品件", "", "机械外购件", "采购类别"},
+		{"电控物资", "技术组物资", "电控物资", "采购类别"},
+		{"其他", "差旅相关", "差旅费用", "科目"}, // 采购类别判不出 → 退到科目
+		{"", "裁判系统赔款", "裁判系统相关", "科目"},
+		{"其他", "技术组物资", "", ""}, // 都判不出
+		{"", "", "", ""},
+	}
+	for _, c := range cases {
+		text, src := materialTypeText(cfg, c.category, c.subject)
+		if text != c.want || !strings.Contains(src, c.src) {
+			t.Errorf("materialTypeText(%q,%q) = %q/%q, want %q/%q",
+				c.category, c.subject, text, src, c.want, c.src)
+		}
+	}
+}
+
+// TestResolveGroup 项目组以采购申请表为准，并对不一致给出告警文案。
+func TestResolveGroup(t *testing.T) {
+	index := map[string]purchaseRequestRow{
+		"202609070001": {ProjectGroup: "无人机组"},
+		"202609080001": {ProjectGroup: ""},
+	}
+	if g, note := resolveGroup("机械组", "202609070001", index, false); g != "无人机组" || !strings.Contains(note, "不一致") {
+		t.Errorf("应改用采购申请表的项目组并告警，实际 %q / %q", g, note)
+	}
+	if g, note := resolveGroup("无人机组", "202609070001", index, false); g != "无人机组" || note != "" {
+		t.Errorf("一致时不该有告警，实际 %q / %q", g, note)
+	}
+	if g, note := resolveGroup("机械组", "202609070001", index, true); g != "机械组" || note != "" {
+		t.Errorf("-group-from-ledger 时应保留收支表的项目组，实际 %q / %q", g, note)
+	}
+	if g, _ := resolveGroup("机械组", "查不到", index, false); g != "机械组" {
+		t.Errorf("对不上申请编号时应退回收支表的项目组，实际 %q", g)
+	}
+	if g, _ := resolveGroup("机械组", "202609080001", index, false); g != "机械组" {
+		t.Errorf("采购申请表项目组为空时应退回收支表，实际 %q", g)
+	}
+}
+
+// TestURLText 申请编号两种单元格形态（单对象 / 数组）。
+func TestURLText(t *testing.T) {
+	if got := urlText(json.RawMessage(`{"link":"http://x","text":"202609070001"}`)); got != "202609070001" {
+		t.Errorf("urlText(单对象) = %q", got)
+	}
+	if got := urlText(json.RawMessage(`[{"text":"202609070002"}]`)); got != "202609070002" {
+		t.Errorf("urlText(数组) = %q", got)
+	}
+	if got := urlText(json.RawMessage(`null`)); got != "" {
+		t.Errorf("urlText(null) = %q", got)
 	}
 }
 

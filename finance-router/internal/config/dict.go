@@ -84,6 +84,10 @@ type Rules struct {
 	// MaterialTypeMap：流水行「科目 / 去向」→ 发票单「物资种类」。
 	// 只有语义明确的两项在默认表里；项目组物资/技术组物资判不出「物资种类」，留空。
 	MaterialTypeMap map[string]string `yaml:"material_type_map"`
+	// PurchaseCategoryMap：采购申请表的「采购类别」→ 发票单「物资种类」。
+	// 比「科目 / 去向」更接近"买的什么"（它是审批表单里选的），所以优先用它。
+	// 「其他」故意不映射。
+	PurchaseCategoryMap map[string]string `yaml:"purchase_category_map"`
 }
 
 // WritePolicy 是写表策略。
@@ -312,6 +316,13 @@ func DefaultDict() Dict {
 			MaterialTypeMap: map[string]string{
 				"差旅相关":   "差旅费用",
 				"裁判系统赔款": "裁判系统相关",
+			},
+			// 采购审批的「采购类别」→ 发票单「物资种类」（优先于上面的科目映射）。
+			// 三项名字几乎一一对应，属于"照抄"而不是"推断"；「其他」不映射。
+			PurchaseCategoryMap: map[string]string{
+				"机械成品件": "机械外购件",
+				"机械加工件": "机械加工",
+				"电控物资":  "电控物资",
 			},
 		},
 		// 部门名 → open_department_id：**刻意留空**。

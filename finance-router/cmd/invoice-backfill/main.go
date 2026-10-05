@@ -24,7 +24,8 @@
 //	# ③ 全量跑（附件也一起转存）
 //	./invoice-backfill -dry-run=false -attachments
 //
-// 判据与映射规则见 internal/pipeline/invoicebackfill.go 的注释。
+// 判据与映射规则见 internal/pipeline/invoicebackfill.go 的注释；
+// 口径、生产 dry-run 证据与已知限制见 docs/30-review/37。
 package main
 
 import (
@@ -50,8 +51,10 @@ func main() {
 		includeKnown = flag.Bool("include-known", false, "连「本地库认得」的行也处理（默认跳过）")
 		withAttach   = flag.Bool("attachments", false,
 			"把表格附件转存进表单：🔗 付款/收款截图→付款记录、🔗 关联发票任务→发票（要逐张下载+上传）")
-		submitAs = flag.String("as", "", "覆盖提交人 user_id（默认用该行「关联人」换出来的 user_id）")
-		report   = flag.String("report", "", "JSON 报告路径（默认 data/invoice-backfill/<时间戳>.json）")
+		submitAs        = flag.String("as", "", "覆盖提交人 user_id（默认用该行「关联人」换出来的 user_id）")
+		groupFromLedger = flag.Bool("group-from-ledger", false,
+			"「物资所属部门」只认收支表的「项目组」；默认优先用「27采购申请表」的（审批表单里选的原始值）")
+		report = flag.String("report", "", "JSON 报告路径（默认 data/invoice-backfill/<时间戳>.json）")
 	)
 	flag.Parse()
 
@@ -81,6 +84,7 @@ func main() {
 		IncludeDone:     *includeDone,
 		WithAttachments: *withAttach,
 		SubmitAs:        *submitAs,
+		GroupFromLedger: *groupFromLedger,
 		ReportPath:      reportPath,
 	})
 	if err != nil {
