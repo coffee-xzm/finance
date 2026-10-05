@@ -28,6 +28,7 @@ finance-router/
 ├── cmd/download-probe/  附件下载链路探测（P0 门禁：临时链接/权限/extra/字节数）
 ├── cmd/export/          按清单或视图导出附件 → 命名 → zip + manifest + 审计
 ├── cmd/invoice-backfill/ 一次性补开「27发票收集」（手工转入的流水行；默认 dry-run）
+├── cmd/review-init/     把「报销核对/报销整合」的列补齐到契约（只建缺列，不改类型）
 ├── internal/bitable/    表结构定义（字段类型编号已核实）+ 字段取值读取
 ├── internal/config/     配置加载（gopkg.in/yaml.v3）
 ├── internal/export/     选择性下载主流程（清单解析/下载/落盘/审计）
