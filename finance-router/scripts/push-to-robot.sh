@@ -9,12 +9,22 @@
 # 走局域网传 git bundle 只要一两秒，且不受外网影响。
 #
 # 用法（在开发机上，仓库根目录）：
-#   finance-router/scripts/push-to-robot.sh              # 构建 + 提交 + 推送 + 部署
-#   finance-router/scripts/push-to-robot.sh --no-commit  # 只用已提交的内容
+#   finance-router/scripts/push-to-robot.sh              # 把已提交的内容推过去 + 部署
+#   finance-router/scripts/push-to-robot.sh --no-commit  # 同上（现版本脚本不自己提交）
 #   ROBOT=wdr@192.168.1.3 finance-router/scripts/push-to-robot.sh
 set -euo pipefail
 
-ROBOT="${ROBOT:-wdr@192.168.1.3}"
+# 机器人地址**会变**：2026-10-08 实测它的局域网 IP 从 192.168.1.3 变成了
+# 172.22.66.19（旧 IP 连接超时）。所以默认先试 Tailscale 的 MagicDNS 名字（wdr），
+# 连不上再退回老局域网 IP。要指定就传 ROBOT=用户@主机。
+default_robot() {
+    if timeout 5 bash -c 'cat < /dev/null > /dev/tcp/wdr/22' 2>/dev/null; then
+        echo "wdr@wdr"
+    else
+        echo "wdr@192.168.1.3"
+    fi
+}
+ROBOT="${ROBOT:-$(default_robot)}"
 REPO_DIR="${ROBOT_REPO:-/home/wdr/finance}"
 BRANCH="${BRANCH:-main}"
 
