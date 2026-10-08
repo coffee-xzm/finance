@@ -19,6 +19,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -75,20 +76,8 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 		return nil, err
 	}
 	done := cfg.Dict.Rules.InvoiceProgressDone
-	var candidates []ledgerRowView
-	for _, l := range ledger {
-		if done != "" && l.Progress == done {
-			continue // 已经是「已通过」，不用再写（也让本函数幂等）
-		}
-		key := l.ApplySerial
-		if !looksLikeApplySerial(key) {
-			// 老行/代建行的文本是链接文案 → 从链接里的实例 code 查真编号（有缓存）
-			key = resolver.serialOfRaw(ctx, l.ApplyRaw)
-		}
-		if key != "" && serials[key] {
-			candidates = append(candidates, l)
-		}
-	}
+	candidates := pickLedgerBySerial(ledger, serials, done,
+		func(raw json.RawMessage) string { return resolver.serialOfRaw(ctx, raw) })
 	if len(candidates) == 0 {
 		// ③ 品名兜底：发票单「名称」里的品名 + 该单「物资所属部门」→ 唯一命中一行
 		//    （补上"采购申请表的金额与流水行金额对不上"的漏网，例如
@@ -142,6 +131,39 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 		Rows:   ids,
 		Source: fmt.Sprintf("关联采购审批号 %s（核对表）", strings.Join(keysOf(serials), "/")),
 	}, nil
+}
+
+// pickLedgerBySerial 按"身份键"给一张发票单挑出该写「已通过」的流水行。
+//
+// 纯函数（可回归测试）。身份键的取法：
+//
+//	① 行的「🔗 关联申请单ID」**显示文本是纯编号** → 直接用；
+//	② 否则用 resolve（顺链接里的实例 code 查审批实例的 serial_number）；
+//	③ 两者都拿不到合法编号 → 这一行不参与匹配（留给品名兜底或人工）。
+//
+// ★ 回归锁：`looksLikeApplySerial` 在**取到之后还要再判一次** —— 就算 resolve
+// 出于任何原因返回了"查看采购审批"这类文案（2026-10-07 事故就是这么串的），
+// 也不会因为"文案相同"而互相命中。
+func pickLedgerBySerial(ledger []ledgerRowView, serials map[string]bool, done string,
+	resolve func(json.RawMessage) string) []ledgerRowView {
+
+	var out []ledgerRowView
+	for _, l := range ledger {
+		if done != "" && l.Progress == done {
+			continue // 已经是「已通过」，不用再写（也让本函数幂等）
+		}
+		key := l.ApplySerial
+		if !looksLikeApplySerial(key) && resolve != nil {
+			key = resolve(l.ApplyRaw)
+		}
+		if !looksLikeApplySerial(key) {
+			continue
+		}
+		if serials[key] {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // markInvoiceCollected 发票收齐（发票收集单审批通过）后，把对应的流水行
