@@ -184,7 +184,9 @@ func markInvoiceCollected(ctx context.Context, cfg *config.Config, client *feish
 		return err
 	}
 	if plan == nil || len(plan.Rows) == 0 {
-		fmt.Printf("  · 发票单 %s 解析不到对应的流水行（自建单且核对表里没有「关联采购审批号」？）\n",
+		// 注意：这里包含"该写的那行已经是「已通过」"这种**正常**情况，别误报成故障
+		fmt.Printf("  · 发票单 %s 没有需要补写的流水行"+
+			"（可能：该写的那行已是「已通过」／自建单没有「关联采购审批号」／品名+部门不唯一）\n",
 			short(invoiceInstanceCode))
 		return nil
 	}
