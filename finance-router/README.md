@@ -278,7 +278,7 @@ go run ./cmd/invoice-backfill -dry-run=false  # 全量
 | 判据是**本地库差集**（`purchase_sync.ledger_record_ids` ∪ `flow_register.ledger_record_id`） | `store.KnownLedgerRecordIDs` |
 | 只填表格里**真有来源**的控件；填不出来就留空并打印理由 | `pipeline.renderBackfillForm` |
 | **幂等**（可重跑）：`uuid = invoice-backfill-<record_id>`，60012 = 已经建过 | `pipeline.BackfillInvoices` |
-| 建完立刻退回 START（已撤回态），让人补齐后自己提交 | `pipeline.rollbackToStart` |
+| 建完立刻退回 START（飞书里仍显示「审批中」，但「提交」待办在发起人手上），让人补齐后自己提交 | `pipeline.rollbackToStart` |
 
 口径与已知限制见 `docs/30-review/37`。
 

@@ -37,6 +37,7 @@ type PurchaseOptions struct {
 // purchaseInfo 是从采购审批实例里抽出来的、要用的字段。
 type purchaseInfo struct {
 	InstanceCode  string
+	SerialNumber  string // 审批编号（人看到的"单号"，如 202609300002）
 	ApprovalCode  string
 	ApprovalName  string // 审批定义名（如「采购审批 - 27Test」）
 	Status        string // APPROVED / …
@@ -473,6 +474,7 @@ func parsePurchase(detail *feishu.InstanceDetail) (*purchaseInfo, error) {
 	}
 	info := &purchaseInfo{
 		InstanceCode: detail.InstanceCode,
+		SerialNumber: strings.TrimSpace(detail.SerialNumber),
 		ApprovalCode: detail.ApprovalCode,
 		ApprovalName: detail.ApprovalName,
 		Status:       detail.Status,
@@ -564,7 +566,10 @@ func buildLedgerFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 		f[cfg.Field("ledger", "note")] = n
 	}
 	if applink != "" {
-		f[cfg.Field("ledger", "apply_link")] = map[string]string{"link": applink, "text": "查看采购审批"}
+		// ★ 链接的 text 必须写**申请编号**（如 202609300002），不能写"查看采购审批"这种标签：
+		//   这一列同时是"发票收集进度"回写流水行时的身份键（见 invoiceprogress.resolveInvoiceLedgerRows），
+		//   所有行都用同一个标签 → 互相串行、把别人的流水行标成已通过（2026-10-07 实测事故）。
+		f[cfg.Field("ledger", "apply_link")] = applyLinkValue(applink, info.SerialNumber)
 	}
 	if mirrorID != "" {
 		f[cfg.Field("ledger", "purchase_link")] = []string{mirrorID}
@@ -610,7 +615,9 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	set("flow", info.ApprovalName)
 	set("applicant_dept", info.ApplicantDept)
 	if applink != "" {
-		f[F("apply_link")] = map[string]string{"link": applink, "text": "查看采购审批"}
+		// 「申请编号」这一列是**身份列**：采购申请表 → 发票单「关联采购审批号」的
+		// 唯一命中就是靠它（purchase_no.loadPurchaseCandidates）；写标签会让匹配失效。
+		f[F("apply_link")] = applyLinkValue(applink, info.SerialNumber)
 	}
 	if info.StartTimeMS > 0 {
 		f[F("start_time")] = info.StartTimeMS
@@ -909,6 +916,8 @@ func createInvoiceDraft(ctx context.Context, cfg *config.Config, client *feishu.
 		Form:          form,
 		UUID:          info.InstanceCode, // ★ 幂等：同一采购只建一次（冲突 60012）
 		AllowResubmit: true,
+		// 「再次提交」会另开一张新单 → 代建单默认关掉（见 config.PurchaseToInvoice）
+		AllowSubmitAgain: cfg.AllowSubmitAgain(),
 	})
 	if err != nil {
 		return "", err
@@ -1021,9 +1030,14 @@ func notifyApplicant(ctx context.Context, cfg *config.Config, client *feishu.Cli
 	}
 	link := buildApprovalApplink(cfg, invoiceCode)
 	text := fmt.Sprintf("【发票收集】采购审批「%s」已通过，已为你创建「27发票收集」审批。\n"+
-		"请补充发票 / 订单截图 / 付款记录后提交：\n%s", info.ProjectName, link)
+		"请补充发票 / 订单截图 / 付款记录后提交：\n%s\n\n"+
+		"⚠ 这张单在飞书里**显示「审批中」是正常的**（它是「退回发起人待重提」，不是等审批人）。\n"+
+		"填法：飞书 →「待办」→ 找到这张「27发票收集」→ 点开 → 补附件 → 点**「提交」**。\n"+
+		"不要用「再次提交」：那会**另开一张新单**，原单会一直挂着（同一笔发票会被记两次）。",
+		info.ProjectName, link)
 	return sendWithAdminFallback(ctx, cfg, client, info.ApplicantID, text,
-		fmt.Sprintf("采购「%s」已通过并已代建发票单，请手动提醒他补齐发票/订单截图/付款记录后提交：\n%s",
+		fmt.Sprintf("采购「%s」已通过并已代建发票单，请手动提醒他：在飞书「待办」里点开这张单、补齐"+
+			"发票/订单截图/付款记录后点「提交」（不要再开一张新单）：\n%s",
 			info.ProjectName, link))
 }
 

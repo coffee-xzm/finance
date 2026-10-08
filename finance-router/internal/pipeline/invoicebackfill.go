@@ -6,7 +6,8 @@
 //	（purchase_sync.ledger_record_ids / flow_register.ledger_record_id）里没有任何记录。
 //	这些行从没走过"采购通过 → 代建发票单"的链路，所以没有人收到「27发票收集」。
 //	要按**流水行**逐行补一张，预填能从表格里读到的信息，建完立刻**退回发起人**
-//	（= 已撤回态），让人自己补齐发票/订单截图后提交。
+//	（飞书里仍显示「审批中」，区别是「提交」待办落在发起人手上 ——
+//	**不是**「已撤回」状态，见 docs/30-review/41），让人自己补齐发票/订单截图后提交。
 //
 // 为什么是脚本不是常驻功能：
 //
@@ -234,6 +235,8 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 			Form:          form,
 			UUID:          uuid,
 			AllowResubmit: true,
+			// 「再次提交」会另开一张新单 → 代建单默认关掉（见 config.PurchaseToInvoice）
+			AllowSubmitAgain: cfg.AllowSubmitAgain(),
 		})
 		if err != nil {
 			if strings.Contains(err.Error(), "60012") {
@@ -250,7 +253,8 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 		}
 		item.Instance = code
 		item.Applink = buildApprovalApplink(cfg, code)
-		// 退回到发起人 → 让人能在同一实例里补齐附件再提交（= 已撤回态）
+		// 退回到发起人 → 让人能在同一实例里补齐附件再提交
+		// （实例状态仍是「审批中」，待办里出现「提交」任务；不是「已撤回」）
 		if err := rollbackToStart(ctx, client, code, "请补充发票 / 订单截图 / 付款记录后提交"); err != nil {
 			item.Action, item.Reason = "created", "建单成功但退回失败："+err.Error()
 			report = append(report, item)
@@ -593,8 +597,10 @@ func loadPurchaseRequestIndex(ctx context.Context, cfg *config.Config,
 	if err != nil {
 		return out, err
 	}
+	resolver := newApplySerialResolver(c)
 	for _, r := range recs {
-		serial := urlText(r.Fields[F("apply_link")])
+		// 索引键必须是**真申请编号**（历史行的文本可能是"查看采购审批"链接文案）
+		serial := resolver.serialOfRaw(ctx, r.Fields[F("apply_link")])
 		if serial == "" {
 			continue
 		}
@@ -756,6 +762,7 @@ func listLedgerBackfillRows(ctx context.Context, cfg *config.Config, c *feishu.C
 	}
 	F := func(k string) string { return cfg.Field("ledger", k) }
 	out := make([]ledgerBackfillRow, 0, len(recs))
+	resolver := newApplySerialResolver(c)
 	for i := range recs {
 		f := recs[i].Fields
 		r := ledgerBackfillRow{
@@ -768,8 +775,9 @@ func listLedgerBackfillRows(ctx context.Context, cfg *config.Config, c *feishu.C
 			Progress:   textOfField(f[F("invoice_progress")]),
 			AmountFrom: textOfField(f[F("amount_source")]),
 			FlowID:     string(f[F("flow_id")]),
+			// 身份键：文本是申请编号就直接用；是"查看采购审批"这类文案时顺链接查真编号
+			ApplySerial: resolver.serialOfRaw(ctx, f[F("apply_link")]),
 		}
-		r.ApplySerial = urlText(f[F("apply_link")])
 		r.RelatedOID, r.Related = personOfField(f[F("related_user")])
 		r.Screenshots = attachmentTokens(f[F("screenshots")])
 		r.InvoiceTask = attachmentTokens(f[F("invoice_task")])

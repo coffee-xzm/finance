@@ -49,12 +49,18 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 	}
 
 	// ② 核对表的「关联采购审批号」→ 收支表里同一申请编号的行
+	//
+	// ★ 身份键必须是**真申请编号**：这里曾经直接拿字段文本当编号，而流水行的
+	//   「🔗 关联申请单ID」文本是"查看采购审批"这种按钮文案 —— 文案相同就互相命中，
+	//   一张发票单通过会把别人的流水行一起标成「已通过」（2026-10-07 EA990239 事故）。
+	//   现在：文本是纯编号才直接用，否则顺链接里的实例 code 查实例的 serial_number。
 	serials := map[string]bool{}
 	hint := ""
+	resolver := newApplySerialResolver(c)
 	if rows, err := instanceRows(ctx, cfg, c, invoiceCode); err == nil {
 		fieldNo := cfg.Field(config.BaseReview, "purchase_approval_no")
 		for _, r := range rows {
-			if no := textOfField(r.Fields[fieldNo]); no != "" {
+			if no := resolver.serialOfRaw(ctx, r.Fields[fieldNo]); no != "" {
 				serials[no] = true
 			}
 		}
@@ -74,7 +80,12 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 		if done != "" && l.Progress == done {
 			continue // 已经是「已通过」，不用再写（也让本函数幂等）
 		}
-		if l.ApplySerial != "" && serials[l.ApplySerial] {
+		key := l.ApplySerial
+		if !looksLikeApplySerial(key) {
+			// 老行/代建行的文本是链接文案 → 从链接里的实例 code 查真编号（有缓存）
+			key = resolver.serialOfRaw(ctx, l.ApplyRaw)
+		}
+		if key != "" && serials[key] {
 			candidates = append(candidates, l)
 		}
 	}

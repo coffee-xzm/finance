@@ -114,9 +114,25 @@ type PurchaseToInvoice struct {
 	// 后缀是给收票人看的"来源注释"：一眼看出这张发票单是哪笔采购带出来的。
 	// 置空串 = 只填项目名称、不加后缀；项目名称为空时一律不填该控件。
 	NameSuffix string `yaml:"name_suffix"`
+
+	// AllowSubmitAgain 决定代建单里要不要留「再次提交」按钮。
+	//
+	// 默认 false（关掉）：官方语义是"按当前表单内容**再发起一个新审批实例**"，
+	// 而代建单要的是"就在这张单里补齐再提交" —— 留着这个按钮，
+	// 提交人一点就会多出一张新发票单、老单永远停在待提交（2026-09-30 实测事故：
+	// 代建单 202609300005 没被补，提交人用「再次提交」开了 202610070001）。
+	// 设成 true 可以恢复（例如将来确实需要"一笔采购分次开票"时）。
+	AllowSubmitAgain bool `yaml:"allow_submit_again"`
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// AllowSubmitAgain 是「再次提交」按钮开关（代建单的创建参数 allow_submit_again）。
+// 返回指针：调用方要"显式下发 false"才关得掉，不下发就等于沿用定义默认（开着）。
+func (c *Config) AllowSubmitAgain() *bool {
+	v := c.Dict.PurchaseToInvoice.AllowSubmitAgain
+	return &v
+}
 
 // defaultDict 返回与当前线上结构一致的默认字典。
 func DefaultDict() Dict {
@@ -124,55 +140,55 @@ func DefaultDict() Dict {
 		Fields: map[string]map[string]string{
 			// 报销核对（源表）+ 报销整合（归档表）
 			BaseReview: {
-				"instance_no":    "审批实例号",
+				"instance_no": "审批实例号",
 				// 2026-10-05 新增：这张发票收集单对应哪笔采购审批（申请编号）
 				"purchase_approval_no": "关联采购审批号",
-				"invoice_no":     "发票号码",
-				"applink":        "申请编号",
-				"apply_status":   "申请状态",
-				"start_time":     "发起时间",
-				"applicant":      "发起人",
-				"applicant_dept": "发起人部门",
-				"departments":    "物资所属部门",
-				"material_type":  "物资种类",
-				"buyer":          "购买人",
-				"fund_source":    "资金来源",
-				"is_alipay":      "是否为支付宝付款",
-				"amount":         "图读金额(元)",
-				"tax":            "图读税额(元)",
-				"invoice_date":   "图读日期",
-				"seller":         "销方名称",
-				"invoice_att":    "发票",
-				"order_att":      "订单截图",
-				"payment_att":    "付款记录",
-				"verdict":        "核对结果",
-				"explain":        "差异说明",
-				"human_review":   "人工审核",
-				"review_note":    "审核备注",
-				"review_time":    "审核时间",
-				"archived":       "已归档",
-				"archive_time":   "归档时间",
-				"source_row":     "来源行",
+				"invoice_no":           "发票号码",
+				"applink":              "申请编号",
+				"apply_status":         "申请状态",
+				"start_time":           "发起时间",
+				"applicant":            "发起人",
+				"applicant_dept":       "发起人部门",
+				"departments":          "物资所属部门",
+				"material_type":        "物资种类",
+				"buyer":                "购买人",
+				"fund_source":          "资金来源",
+				"is_alipay":            "是否为支付宝付款",
+				"amount":               "图读金额(元)",
+				"tax":                  "图读税额(元)",
+				"invoice_date":         "图读日期",
+				"seller":               "销方名称",
+				"invoice_att":          "发票",
+				"order_att":            "订单截图",
+				"payment_att":          "付款记录",
+				"verdict":              "核对结果",
+				"explain":              "差异说明",
+				"human_review":         "人工审核",
+				"review_note":          "审核备注",
+				"review_time":          "审核时间",
+				"archived":             "已归档",
+				"archive_time":         "归档时间",
+				"source_row":           "来源行",
 			},
 			// 27 - 收支表
 			"ledger": {
 				// ★ 主字段（原 AutoNumber「记录ID」，2026-09-21 用户改成 Url 类型并改名
 				//   「流水审批ID」）→ 指向「27-流水登记」实例，是本服务写流水的幂等锚点。
-				"flow_id":          "流水审批ID",
-				"invoice_task":     "🔗 关联发票任务",
-				"subject":          "🔗 科目 / 去向",
-				"direction":        "收支方向（支出/收入）",
-				"group":            "🔗 项目组",
-				"amount":           "🔗 金额",
-				"screenshots":      "🔗 付款/收款截图",
-				"occurred_at":      "🔗 发生日期（付款/下单/到账）",
-				"apply_link":       "🔗 关联申请单ID",
-				"note":             "🔗 备注",
-				"related_user":     "关联人",
-				"amount_source":    "金额来源", // 2026-09-21 新增：对齐「27-流水登记」的「金额来源」控件
-				"amount_dest":      "金额去向", // 2026-09-21 新增：对齐「27-流水登记」的「金额去向」控件
-				"registrant":       "登记人",
-				"registered_at":    "登记时间",
+				"flow_id":       "流水审批ID",
+				"invoice_task":  "🔗 关联发票任务",
+				"subject":       "🔗 科目 / 去向",
+				"direction":     "收支方向（支出/收入）",
+				"group":         "🔗 项目组",
+				"amount":        "🔗 金额",
+				"screenshots":   "🔗 付款/收款截图",
+				"occurred_at":   "🔗 发生日期（付款/下单/到账）",
+				"apply_link":    "🔗 关联申请单ID",
+				"note":          "🔗 备注",
+				"related_user":  "关联人",
+				"amount_source": "金额来源", // 2026-09-21 新增：对齐「27-流水登记」的「金额来源」控件
+				"amount_dest":   "金额去向", // 2026-09-21 新增：对齐「27-流水登记」的「金额去向」控件
+				"registrant":    "登记人",
+				"registered_at": "登记时间",
 				// ★ 2026-10-05 用户在表里把这一列**改名**为「发票收集进度」
 				//   （原来叫「发票收集进度（待配置）」）。改名是无声的：字典没跟上，
 				//   服务的读写会静默落空 —— 所以 serve 启动时会校验列是否存在并告警。

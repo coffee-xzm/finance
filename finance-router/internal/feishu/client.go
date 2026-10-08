@@ -547,6 +547,7 @@ type InstanceDetail struct {
 	ApprovalCode string         `json:"approval_code"`
 	ApprovalName string         `json:"approval_name"`
 	InstanceCode string         `json:"instance_code"`
+	SerialNumber string         `json:"serial_number"` // 审批编号（人看到的"单号"，如 202609300005）
 	DepartmentID string         `json:"department_id"` // 发起人部门 ID（需另查名称）
 	Status       string         `json:"status"`
 	StartTime    string         `json:"start_time"`
@@ -1436,7 +1437,8 @@ func (c *Client) GetUserName(ctx context.Context, userID string) (string, error)
 }
 
 // GetDepartmentName 是 GetDepartment 的便捷包装，只取名称。
-func (c *Client) GetDepartmentName(ctx context.Context, departmentID string) (string, error) {	info, err := c.GetDepartment(ctx, departmentID)
+func (c *Client) GetDepartmentName(ctx context.Context, departmentID string) (string, error) {
+	info, err := c.GetDepartment(ctx, departmentID)
 	if err != nil {
 		return "", err
 	}
@@ -1489,12 +1491,19 @@ func (c *Client) approvalSubscribeAction(ctx context.Context, approvalCode, acti
 
 // CreateInstanceRequest 是"创建审批实例"的入参。
 type CreateInstanceRequest struct {
-	ApprovalCode string
-	UserID       string // 提交人 user_id
-	DepartmentID string // 可空；提交人属于多部门时建议填
-	Form         []map[string]any
-	UUID         string // 幂等键（同一 uuid 只能建一次，冲突 60012）
-	AllowResubmit bool  // 被退回后允许提交人在同一实例内重新提交
+	ApprovalCode  string
+	UserID        string // 提交人 user_id
+	DepartmentID  string // 可空；提交人属于多部门时建议填
+	Form          []map[string]any
+	UUID          string // 幂等键（同一 uuid 只能建一次，冲突 60012）
+	AllowResubmit bool   // 被退回后允许提交人在同一实例内重新提交
+	// AllowSubmitAgain 控制「再次提交」按钮（官方说明：按当前表单内容**再发起一个新实例**）。
+	// nil = 不下发该参数（沿用审批定义的默认值）；显式 false 就是不配这个按钮。
+	//
+	// ★ 为什么必须能显式关掉：代建单的语义是"就在这一张单里补齐再提交"，
+	//   而「再次提交」会另开一张新单 → 老单永远停在待提交，一笔采购出现两张发票单。
+	//   2026-09-30 实测事故：202609300005（代建）没被补，提交人用「再次提交」开了 202610070001。
+	AllowSubmitAgain *bool
 }
 
 // CreateInstance 创建并提交一条审批实例，返回 instance_code。
@@ -1516,6 +1525,9 @@ func (c *Client) CreateInstance(ctx context.Context, req CreateInstanceRequest) 
 	}
 	if req.AllowResubmit {
 		body["allow_resubmit"] = true
+	}
+	if req.AllowSubmitAgain != nil {
+		body["allow_submit_again"] = *req.AllowSubmitAgain
 	}
 	data, err := c.post(ctx, "/approval/v4/instances", body)
 	if err != nil {

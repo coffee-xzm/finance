@@ -289,7 +289,10 @@ func invoiceRemindText(w invoiceWaiting) string {
 	if containsStr(w.Missing, "付款记录") {
 		fmt.Fprintf(&b, "（若这笔是「流动资金」或「老师垫付」，付款记录可以不管）\n")
 	}
-	fmt.Fprintf(&b, "打开补齐：%s", w.Applink)
+	fmt.Fprintf(&b, "打开补齐：%s\n", w.Applink)
+	fmt.Fprintf(&b, "提示：它显示「审批中」是正常的（= 退回发起人待重提）。"+
+		"请在飞书「待办」里点开这张单 → 补附件 → 点**「提交」**；"+
+		"别点「再次提交」——那会另开一张新单。")
 	return b.String()
 }
 

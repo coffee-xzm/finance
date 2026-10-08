@@ -58,7 +58,12 @@ func resolvePurchaseApprovalNo(ctx context.Context, cfg *config.Config, c *feish
 		return
 	}
 	serial, ok := matchPurchaseCandidate(cands, group, amount, detailNameOf(m))
-	if !ok {
+	if !ok || !looksLikeApplySerial(serial) {
+		// 拿不到**真编号**就不写：把按钮文案写进"编号"列，会顺着身份键串到
+		// 别人的流水行上（2026-10-07 EA990239 事故）。
+		if ok {
+			fmt.Printf("      ⚠ 唯一命中的候选编号不是申请编号（%q）→ 留空\n", serial)
+		}
 		return
 	}
 	m.Meta.PurchaseNo = serial
@@ -95,7 +100,9 @@ func purchaseNoFromDB(ctx context.Context, cfg *config.Config, c *feishu.Client,
 		fmt.Printf("      ⚠ 读镜像行 %s 失败（关联采购审批号留空）: %v\n", p.MirrorRecordID, err)
 		return ""
 	}
-	return urlText(rec.Fields[cfg.Field("purchase", "apply_link")])
+	// 镜像行的「申请编号」是连接器写的、正常就是纯编号；万一拿到的是链接文案，
+	// 走 linkInstanceCode → 实例 serial_number 兜底（见 applyident.go）。
+	return newApplySerialResolver(c).serialOfRaw(ctx, rec.Fields[cfg.Field("purchase", "apply_link")])
 }
 
 // loadPurchaseCandidates 读「27采购申请表」全部行（26 行量级，一次调用）。
@@ -117,8 +124,11 @@ func loadPurchaseCandidates(ctx context.Context, cfg *config.Config, c *feishu.C
 		return nil, err
 	}
 	out := make([]purchaseCandidate, 0, len(recs))
+	resolver := newApplySerialResolver(c)
 	for _, r := range recs {
-		serial := urlText(r.Fields[F("apply_link")])
+		// 「申请编号」列是身份键：文本是编号就直接用，是"查看采购审批"这类文案时
+		// 顺着链接里的实例 code 查审批实例的 serial_number（历史行就是这么写的）。
+		serial := resolver.serialOfRaw(ctx, r.Fields[F("apply_link")])
 		if serial == "" {
 			continue
 		}

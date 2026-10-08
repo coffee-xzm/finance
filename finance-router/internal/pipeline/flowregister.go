@@ -354,7 +354,9 @@ func buildRegisterDraftNotice(cfg *config.Config, info *purchaseInfo, codes []st
 		}
 	}
 	b.WriteString("补：转账日期 / 转账截图 / 金额来源 / 金额去向。提交后在审批里通过 → " +
-		"系统按登记数据覆盖「27 - 收支表」对应行，全部明细登记完后自动开「27发票收集」。")
+		"系统按登记数据覆盖「27 - 收支表」对应行，全部明细登记完后自动开「27发票收集」。\n")
+	b.WriteString("提示：这些单在飞书里显示「审批中」是正常的（= 退回发起人待重提）。" +
+		"请在飞书「待办」里点开 → 补内容 → 点「提交」；别点「再次提交」（那会另开一张新单）。")
 	return b.String()
 }
 
@@ -953,9 +955,12 @@ type ledgerRowView struct {
 	Note      string  // 🔗 备注
 	Amount    float64 // 🔗 金额
 	Direction string  // 收支方向
-	// ApplySerial 是「🔗 关联申请单ID」的显示文本（= 采购申请编号）。
-	// 发票收集进度回写要靠它把发票单对到流水行（见 invoiceprogress.go）。
+	// ApplySerial 是「🔗 关联申请单ID」的**显示文本**。它只有在"文本本身就是采购
+	// 申请编号"（如 202609180001）时才可信；服务代建的行写的是"查看采购审批"这类
+	// 按钮文案。对不上时必须用 ApplyRaw 顺链接查真编号（见 applyident.go）。
 	ApplySerial string
+	// ApplyRaw 是「🔗 关联申请单ID」的原始 JSON（链接里带 instanceId）。
+	ApplyRaw json.RawMessage
 	// Progress 是「发票收集进度」当前值（已通过的行不用再写，保证回写幂等）。
 	Progress string
 	// ProjectGroup 是「🔗 项目组」（品名兜底时用来对部门）。
@@ -981,6 +986,7 @@ func listLedgerRows(ctx context.Context, cfg *config.Config, c *feishu.Client,
 			Amount:       floatVal(f[F("amount")]),
 			Direction:    textOfField(f[F("direction")]),
 			ApplySerial:  urlText(f[F("apply_link")]),
+			ApplyRaw:     f[F("apply_link")],
 			Progress:     textOfField(f[F("invoice_progress")]),
 			ProjectGroup: textOfField(f[F("group")]),
 		})
