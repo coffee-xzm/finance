@@ -121,9 +121,23 @@ manifest 照写但**不入库**。表里那张单要么没有行，要么停在"
   `TestPlanRowsMarksDuplicate`、`TestBuildRowFieldsReviewInitial`、
   `TestUpsertSubmissionKeepsEvidence`）。
 - `gofmt` 只对本次改动的文件执行（`internal/export/*` 的未格式化是历史遗留）。
-- 机器人在重启时自动应用迁移 `0012`（新增 `submission.dup_owner`）。
-- 复核项：启动日志出现 `warnPurchaseRequestColumns` 的结论（列齐 + 商品图片是附件）、
-  `1FB86021` 的本地判定变「重复」、下一次 sync 不再把该行写回"缺件"。
+- 部署：`16827b7` → 机器人重启到 `30298cb-src4850af28-20261012T180020`，运行中。
+
+线上复核（都做过）：
+
+| 项 | 结果 |
+|---|---|
+| 迁移 0012 | 机器人库 `schema_migrations` 最新 = `0012_dup_verdict.sql`，`submission.dup_owner` 列已存在 |
+| 启动自检 | 日志里**没有**采购申请表列缺失/商品图片类型告警 → 列齐 + 该列已是附件 |
+| 采购申请表「申请编号」 | 再扫一遍：**0 行**还是按钮文案（10 行已回刷成真编号） |
+| 核对表 | 再扫一遍：**0 行**待改（`reczz28K6TrCjxcJ` = 重复；4 行人工审核 = 待审） |
+| 10-07 测试痕迹 | 两条记录都返回 `1254043 RecordIdNotFound`（已删）；收支表 34 → 33 行 |
+| 本地判定 | 机器人库 `1FB86021`：`verdict=重复`、`dup_owner=AC73E440…` |
+
+★ 一处**手工修补**值得记下：`1FB86021` 是 10-05 开出来的单，而补漏扫描只回看
+**最近 72 小时**（`catchUpWindow`，按**发起时间**过滤）—— 它永远不会被重新抽取，
+所以这条"重复"判定是直接在机器人库里 `UPDATE submission` 写的（表里那格也是手工补的）。
+**教训**：口径变更后，超出 72 小时窗口的历史单不会自愈，要单独盘点一次。
 
 ---
 
