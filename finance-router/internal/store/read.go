@@ -77,7 +77,7 @@ const submissionCols = `instance_code, approval_code, approval_name, status,
 	amount_cent, tax_cent, invoice_date, seller, verdict,
 	applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
 	dachuang, remark, form_problem, leftover_json, applicant_oid,
-	purchase_approval_no`
+	purchase_approval_no, dup_owner`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的公共部分。
 type rowScanner interface {
@@ -95,7 +95,7 @@ func scanSubmission(sc rowScanner) (Submission, error) {
 		&s.FundSource, &s.AmountCent, &s.TaxCent, &invoiceDate, &s.Seller, &s.Verdict,
 		&s.Applink, &s.StartTimeMS, &s.ApplicantDeptID, &deptsJSON, &s.IsAlipay,
 		&s.Dachuang, &s.Remark, &s.FormProblem, &leftoverJSON,
-		&s.ApplicantOID, &s.PurchaseApprovalNo)
+		&s.ApplicantOID, &s.PurchaseApprovalNo, &s.DupOwner)
 	if err != nil {
 		return s, err
 	}

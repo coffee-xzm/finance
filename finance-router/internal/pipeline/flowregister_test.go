@@ -472,4 +472,22 @@ func TestLedgerOverwriteFieldsByKind(t *testing.T) {
 			t.Errorf("类型未填时不该动 %s", F(k))
 		}
 	}
+
+	// ④ 2026-10-12 用户口径：**非流动资金**的支出要保留「金额来源」。
+	//    个人先垫 / 老师先垫的钱，来源正是要记的东西，不能被"支出就清"抹掉。
+	for _, src := range []string{"指导老师垫付", "众筹资金（个人补贴）"} {
+		ff := &flowForm{Kind: "支出", Source: src, Destination: "物资购买", InstanceCode: "P"}
+		got := ledgerOverwriteFields(cfg, ff, nil)
+		if v, ok := got[F("amount_source")]; !ok || v == nil || v != src {
+			t.Errorf("支出 + 来源=%s 应保留金额来源，得到 %#v", src, got[F("amount_source")])
+		}
+		if got[F("amount_dest")] != "物资购买" {
+			t.Errorf("支出 + 来源=%s 仍应写金额去向", src)
+		}
+	}
+	// 来源为空（登记人没填）→ 不猜、不清
+	f5 := ledgerOverwriteFields(cfg, &flowForm{Kind: "支出", Destination: "物资购买", InstanceCode: "Q"}, nil)
+	if v, ok := f5[F("amount_source")]; ok {
+		t.Errorf("支出但来源为空时不该动金额来源，得到 %#v", v)
+	}
 }

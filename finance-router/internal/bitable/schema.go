@@ -140,8 +140,9 @@ func ReviewTable() Table {
 		{Name: "付款记录", Type: TypeAttachment, SourceOfTruth: "image"},
 
 		// ── 机器核对结论（人话，不含技术细节）──
+		// 「重复」= 这张图已在别的实例报过（sha256 唯一索引拦下），2026-10-12 用户口径。
 		{Name: "核对结果", Type: TypeSingleSelect,
-			Options: []string{"一致", "存疑", "缺件"}, SourceOfTruth: "local"},
+			Options: []string{"一致", "存疑", "缺件", "重复"}, SourceOfTruth: "local"},
 		{Name: "差异说明", Type: TypeText,
 			Note:          "为什么这么判：金额对照 + 配对依据（原文来自 配对依据 列，已合并到这里）",
 			SourceOfTruth: "local"},

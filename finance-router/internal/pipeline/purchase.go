@@ -639,6 +639,71 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	return f
 }
 
+// PurgePurchase 把一笔**作废的采购**写过的行清掉：收支表的流水行 + 采购申请表的行。
+//
+// ★ 2026-10-12 用户口径（清"已通过后被撤回/拒绝"的采购）：
+//
+//	我们的采购链路只在「已通过」时动手，一旦事后被撤回/拒绝，
+//	cmd/serve 里那条 `非已通过 → 不处理` 会让它写过的行永远留着 ——
+//	流水表里挂着一笔不存在的采购，采购申请表里也留着一行。
+//
+// 幂等：本地没有 purchase_sync 记录（我们从没写过行）时直接返回 0。
+func PurgePurchase(ctx context.Context, cfg *config.Config, instanceCode string) (int, error) {
+	if instanceCode == "" {
+		return 0, nil
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	rec, ok, err := db.GetPurchase(ctx, instanceCode)
+	if err != nil || !ok {
+		return 0, err
+	}
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	targets := []struct {
+		baseRole, tableKey string
+		records            []string
+	}{
+		{config.BaseFlow, "ledger", rec.LedgerRecordIDs},
+		{config.BasePurchaseRequest, "request", rec.RequestRecordIDs},
+	}
+	n := 0
+	var errs []string
+	for _, t := range targets {
+		if len(t.records) == 0 {
+			continue
+		}
+		base, ok := cfg.Base(t.baseRole)
+		tbl := cfg.Table(t.baseRole, t.tableKey)
+		if !ok || base.AppToken == "" || tbl == "" {
+			errs = append(errs, fmt.Sprintf("%s/%s 未配置", t.baseRole, t.tableKey))
+			continue
+		}
+		for _, id := range t.records {
+			if id == "" {
+				continue
+			}
+			if err := client.DeleteBitableRecord(ctx, base.AppToken, tbl, id); err != nil {
+				errs = append(errs, fmt.Sprintf("%s 删除 %s: %v", t.tableKey, id, err))
+				continue
+			}
+			n++
+		}
+	}
+	// 行删完（或确认没行）才清本地留痕；否则下次补漏还能重试。
+	if len(errs) == 0 {
+		if err := db.DeletePurchase(ctx, instanceCode); err != nil {
+			errs = append(errs, fmt.Sprintf("清本地 purchase_sync: %v", err))
+		}
+	}
+	if len(errs) > 0 {
+		return n, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return n, nil
+}
+
 // attachRequestImages 把审批「商品图片」的临时直链（24h 失效）下载并转存成
 // 目标表的**附件**。多维表格附件存 file_token，长期有效。
 func attachRequestImages(ctx context.Context, c *feishu.Client, cfg *config.Config,
@@ -665,7 +730,10 @@ func attachRequestImages(ctx context.Context, c *feishu.Client, cfg *config.Conf
 	}
 	if err := c.UpdateBitableRecord(ctx, appToken, tableID, recordID,
 		map[string]any{cfg.Field("purchase", "image"): toks}); err != nil {
-		return len(toks), err
+		// ★ 2026-10-12 把"静默失败"变明确：这行 ⚠ 以前只有一句 1254068，
+		//   2026-09-30/10-05/10-06/10-07 四批采购因此都缺商品图片而没人看出原因。
+		return len(toks), fmt.Errorf("%w（提示：若为 URLFieldConvFail，说明线上「商品图片」列是 URL 类型，"+
+			"附件写不进去 —— 请在飞书里把这列改成附件，或改 fields.purchase.image 指向一个附件列）", err)
 	}
 	return len(toks), nil
 }

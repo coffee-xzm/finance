@@ -47,6 +47,18 @@ func resolvePurchaseApprovalNo(ctx context.Context, cfg *config.Config, c *feish
 		return
 	}
 
+	// ①.5 按流水行代建的单：uuid = `invoice-backfill-<流水行 record_id>`（cmd/invoice-backfill 定的）
+	//     → 读那条流水行的「🔗 关联申请单ID」→ 真编号。
+	//
+	// ★ 2026-10-12 加：这条路不依赖 OCR/金额。原来看不出发票单是从哪条流水行建的，
+	//   一旦图被"重复报销"拦下（图读金额为空）就只能留空 —— 实测 1FB86021（202610050002）
+	//   就因此没写上 202608210001。
+	if serial := purchaseNoFromBackfillUUID(ctx, cfg, c, m.Meta.UUID); serial != "" {
+		m.Meta.PurchaseNo = serial
+		fmt.Printf("      · 关联采购审批号 = %s（按流水行代建单回溯）\n", serial)
+		return
+	}
+
 	// ② 唯一命中：部门 + 图读金额
 	group := firstGroup(m.Meta.Departments, cfg)
 	amount := invoiceAmountYuan(m)
@@ -68,6 +80,37 @@ func resolvePurchaseApprovalNo(ctx context.Context, cfg *config.Config, c *feish
 	}
 	m.Meta.PurchaseNo = serial
 	fmt.Printf("      · 关联采购审批号 = %s（部门 %s + 金额 %.2f 唯一命中）\n", serial, group, amount)
+}
+
+// purchaseNoFromBackfillUUID 从"我们建单时给的 uuid"回溯流水行，取它的采购申请编号。
+//
+// 只有 `cmd/invoice-backfill` 建的单有这种 uuid（`invoice-backfill-<record_id>`）；
+// 客户端自建单 uuid 是飞书生成的随机串，这里自然返回空。
+func purchaseNoFromBackfillUUID(ctx context.Context, cfg *config.Config, c *feishu.Client, uuid string) string {
+	const prefix = "invoice-backfill-"
+	u := strings.TrimSpace(uuid)
+	if len(u) <= len(prefix) || !strings.EqualFold(u[:len(prefix)], prefix) {
+		return ""
+	}
+	recordID := u[len(prefix):]
+	base, ok := cfg.Base(config.BaseFlow)
+	if !ok || base.AppToken == "" {
+		return ""
+	}
+	tbl := cfg.Table(config.BaseFlow, "ledger")
+	if tbl == "" || c == nil || recordID == "" {
+		return ""
+	}
+	rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, recordID)
+	if err != nil {
+		fmt.Printf("      ⚠ 按流水行 %s 回溯失败（关联采购审批号留空）: %v\n", short(recordID), err)
+		return ""
+	}
+	serial := newApplySerialResolver(c).serialOfRaw(ctx, rec.Fields[cfg.Field("ledger", "apply_link")])
+	if serial == "" {
+		return ""
+	}
+	return serial
 }
 
 // purchaseNoFromDB 走本地库的精确链路：发票实例 → 采购实例 → 镜像行申请编号。

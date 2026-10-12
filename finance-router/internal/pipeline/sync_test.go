@@ -1,9 +1,11 @@
 package pipeline
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/coffee/finance-router/internal/config"
 	"github.com/coffee/finance-router/internal/store"
 )
 
@@ -159,6 +161,50 @@ func TestPlanRowsFallbackNoInvoice(t *testing.T) {
 	}
 	if len(rows[0].AllEvs) != 1 {
 		t.Error("兜底行要挂上整实例的图，否则人工看不到任何图")
+	}
+}
+
+// ★ 2026-10-12 用户口径：「审出了发票重复，对核对结果标记重复」。
+// 抽取阶段把判定写进 submission.verdict，这里锁住"它能盖过分组算出来的缺件/存疑"。
+func TestPlanRowsMarksDuplicate(t *testing.T) {
+	inst := mkInst(nil, nil, nil)
+	inst.Sub.Verdict = store.VerdictDuplicate
+	inst.Sub.DupOwner = "AC73E440-4099-43A5-A636-5A615CA31EF6"
+	rows := planRows(inst)
+	if len(rows) != 1 {
+		t.Fatalf("应恰好 1 行，得到 %d", len(rows))
+	}
+	if rows[0].Verdict != "重复" {
+		t.Fatalf("判重复的单核对结果应为「重复」，得到 %q", rows[0].Verdict)
+	}
+	if !strings.Contains(rows[0].Explain, "AC73E440") {
+		t.Errorf("差异说明要带上「首次来自谁」（审计线索），实际 %q", rows[0].Explain)
+	}
+}
+
+// ★ 人工审核初值（2026-10-12 收窄）：只有"对不上(存疑)"才预置「驳回」；
+// 缺件/重复写「待审」—— 否则一张票都还没交的代建空单会显示成"被驳回"。
+func TestBuildRowFieldsReviewInitial(t *testing.T) {
+	cfg := flowCfg()
+	H := cfg.Field(config.BaseReview, "human_review")
+	cases := []struct {
+		verdict, problem, want string
+	}{
+		{"一致", "", "通过"},
+		{"存疑", "发票 100.00 元，订单/付款合计 30.00 元，对不上", "驳回"},
+		{"缺件", "未识别到发票", "待审"},
+		{"重复", "发票与已报销的单重复", "待审"},
+	}
+	for _, c := range cases {
+		r := plannedRow{Sub: store.Submission{InstanceCode: "INST-1"},
+			Verdict: c.verdict, Problem: c.problem}
+		f, err := buildRowFields(context.Background(), cfg, nil, "app", r, true)
+		if err != nil {
+			t.Fatalf("%s: buildRowFields: %v", c.verdict, err)
+		}
+		if got := f[H]; got != c.want {
+			t.Errorf("核对=%s 时人工审核应为 %q，得到 %#v", c.verdict, c.want, got)
+		}
 	}
 }
 

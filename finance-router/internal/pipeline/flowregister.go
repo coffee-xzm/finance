@@ -923,12 +923,17 @@ func ledgerOverwriteFields(cfg *config.Config, ff *flowForm, attach []map[string
 		}
 	}
 
-	// ★ 「按类型二选一」（用户 2026-09-30）：
+	// ★ 「按类型二选一」（用户 2026-09-30，2026-10-12 收窄）：
 	//   转入(收入) → 只该有「金额来源」；科目 / 项目组 / 金额去向 都该为空
-	//   支出       → 只该有「金额去向」；金额来源 该为空（科目/项目组由采购落行时写）
+	//   支出       → 只该有「金额去向」；**只有流动资金**的支出才清掉「金额来源」
 	//
 	// 为什么：科目/项目组是**采购/预算**的归属，只有支出才有意义；
 	//   收入（学校报销、卖闲置、本金结余…）不属于任何项目组，挂着就是错的。
+	//
+	// ★ 2026-10-12 用户口径：「流水表如果不是流动资金采购，现在也需要写金额来源」。
+	//   原来"支出就清金额来源"把**个人/老师先垫的钱**也抹掉了 —— 那正是要记的东西。
+	//   判定沿用 rules.fund_source_map：映射到「流动资金」的（学校报销/竞赛经费/
+	//   大创经费 = 队里账上的钱）才清；众筹资金（个人补贴）/指导老师垫付 保留。
 	// ★ 只在类型**明确**时清理：Kind 为空时什么都不动，避免把数据误抹。
 	// ★ 必须放在赋值**之后** —— 否则清掉的单元格会被上面的写入填回来。
 	isIncome := ff.Kind == "转入"
@@ -943,7 +948,9 @@ func ledgerOverwriteFields(cfg *config.Config, ff *flowForm, attach []map[string
 		clear("group")
 		clear("amount_dest")
 	} else if kindKnown { // 支出
-		clear("amount_source")
+		if cfg.Dict.Rules.FundSourceMap[ff.Source] == "流动资金" {
+			clear("amount_source")
+		}
 	}
 	return f
 }

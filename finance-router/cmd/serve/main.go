@@ -302,6 +302,9 @@ func main() {
 
 	// 启动自检：要写的收支表列还在不在（改名会静默失效，见函数注释）
 	s.warnMissingLedgerColumns(ctx)
+	// 启动自检：采购申请表的列 + 「商品图片」必须是附件类型
+	//（2026-09-29 之后这列被改成 URL，四批采购的商品图片全部静默写失败）
+	s.warnPurchaseRequestColumns(ctx)
 
 	// ★ 周期提醒（用户 2026-10-05：每 7 天）
 	//   ① 发票单停在"待提交" → 催提交人；② 收支表里不是服务写的行缺字段 → 汇总给责任人。
@@ -623,6 +626,50 @@ func (s *service) warnMissingLedgerColumns(ctx context.Context) {
 	}
 }
 
+// warnPurchaseRequestColumns 启动时校验「27采购申请表」的列在不在、类型对不对。
+//
+// 两件实测教训：
+//  1. 列改名/删列 → 我们写的字段名不存在，**整行创建失败**（不是只少一列）；
+//  2. 「商品图片」线上是 **URL 类型**时，我们按附件写会被 1254068 URLFieldConvFail 拒，
+//     而代码只打一行 ⚠ 继续 —— 2026-09-30 / 10-05 / 10-06 / 10-07 四批采购
+//     的商品图片就这样全丢了（见 docs/30-review/41 §5）。类型不对就大声说。
+func (s *service) warnPurchaseRequestColumns(ctx context.Context) {
+	base, ok := s.cfg.Base(config.BasePurchaseRequest)
+	if !ok || base.AppToken == "" {
+		return
+	}
+	tbl := s.cfg.Table(config.BasePurchaseRequest, "request")
+	if tbl == "" {
+		return
+	}
+	fields, err := s.client.ListBitableFields(ctx, base.AppToken, tbl)
+	if err != nil {
+		return
+	}
+	live := map[string]feishu.BitableField{}
+	for _, f := range fields {
+		live[f.FieldName] = f
+	}
+	var missing []string
+	for key, name := range s.cfg.Dict.Fields["purchase"] {
+		if name != "" && live[name].FieldName == "" {
+			missing = append(missing, fmt.Sprintf("%s(=%s)", key, name))
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		fmt.Printf("  ⚠ 采购申请表里找不到这些列（改名了？相关写入会静默失效）：%s\n",
+			strings.Join(missing, ", "))
+	}
+	// 「商品图片」必须是附件（type 17），否则附件写不进去。
+	img := s.cfg.Field("purchase", "image")
+	if f, ok := live[img]; ok && f.Type != 17 {
+		fmt.Printf("  ⚠ 采购申请表的「%s」列是 %s（type=%d），不是附件 —— 商品图片会写不进去。\n"+
+			"     ↳ 在飞书里把该列改成「附件」，或把 config.yml 的 fields.purchase.image 指向一个附件列\n",
+			img, f.UIType, f.Type)
+	}
+}
+
 // backupLoop 启动时备份一次，此后每 backupEvery 一次。
 func (s *service) backupLoop(ctx context.Context) {
 	const backupEvery = 24 * time.Hour
@@ -672,24 +719,38 @@ func (s *service) process(ctx context.Context, j job) {
 	}
 
 	// ★ 采购链路：只在「已通过」时动手（写流水 + 代建发票单）
+	//
+	// ★ 2026-10-12 用户口径：**已通过、事后又被撤回/拒绝**的采购，它写过的
+	//   流水行 + 采购申请表行也要清掉（原来那句"非已通过 → 不处理"会让它们永远留着）。
+	//   只删我们写过的行（本地 purchase_sync 记着 record_id），不碰别人写的。
 	if j.Role == config.RolePurchase {
 		if !strings.EqualFold(j.Status, "APPROVED") {
+			if store.IsRejectedState(j.Status) {
+				if n, err := pipeline.PurgePurchase(ctx, s.cfg, j.InstanceCode); err != nil {
+					fmt.Printf("  ⚠ 采购实例 %s 已作废，但清理它写的行失败（可稍后重跑）: %v\n",
+						short(j.InstanceCode), err)
+				} else if n > 0 {
+					fmt.Printf("  ⊖ 采购实例 %s 已作废 → 删掉它写的 %d 行（流水/采购申请表）\n",
+						short(j.InstanceCode), n)
+				}
+			}
 			fmt.Printf("  − 采购实例 %s 状态 %s，非已通过 → 不处理\n",
 				short(j.InstanceCode), store.StateWord(j.Status))
+			// 注意：这里**不能 return** —— 下面还有"退回/拒绝/撤回 → 本地剔除"要跑。
+		} else {
+			if err := pipeline.RunPurchase(ctx, pipeline.PurchaseOptions{
+				CfgPath: s.cfg.Path, Instance: j.InstanceCode,
+			}); err != nil {
+				s.failed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventError, err.Error())
+				fmt.Printf("  ✗ 采购处理失败: %v\n", err)
+				return
+			}
+			s.processed.Add(1)
+			s.markEvent(ctx, j.EventID, store.EventAccepted, "采购处理完成")
+			fmt.Printf("  ✓ 采购实例 %s 处理完成\n", short(j.InstanceCode))
 			return
 		}
-		if err := pipeline.RunPurchase(ctx, pipeline.PurchaseOptions{
-			CfgPath: s.cfg.Path, Instance: j.InstanceCode,
-		}); err != nil {
-			s.failed.Add(1)
-			s.markEvent(ctx, j.EventID, store.EventError, err.Error())
-			fmt.Printf("  ✗ 采购处理失败: %v\n", err)
-			return
-		}
-		s.processed.Add(1)
-		s.markEvent(ctx, j.EventID, store.EventAccepted, "采购处理完成")
-		fmt.Printf("  ✓ 采购实例 %s 处理完成\n", short(j.InstanceCode))
-		return
 	}
 
 	// ★ 流水登记链路：登记单通过 → 用登记数据**覆盖**流水行（用户：以登记数据为准），

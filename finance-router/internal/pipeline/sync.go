@@ -21,6 +21,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -248,6 +249,36 @@ func (r plannedRow) title() string {
 
 // planRows 把一个实例拆成"一张发票一行"。
 func planRows(inst store.SyncInstance) []plannedRow {
+	return markDupRows(inst, planRowsByGroup(inst))
+}
+
+// dupProblem 用人话说明"为什么判重复"（首次提交它的实例是审计线索）。
+func dupProblem(sub store.Submission) string {
+	if sub.DupOwner != "" {
+		return fmt.Sprintf("发票与已报销的单重复（同一张图首次来自 %s）", short(sub.DupOwner))
+	}
+	return "发票与已报销的单重复"
+}
+
+// markDupRows 把"本单被判重复报销"直接盖到每一行的核对结论上。
+//
+// ★ 2026-10-12 用户口径：「如果是审出了发票重复，对核对结果标记重复」。
+//
+//	抽取阶段已把判定落进本地库（submission.verdict=重复），这里只需要让它
+//	盖过分组算出来的"缺件/存疑" —— 被拦下来的单本来就没有发票可匹配。
+func markDupRows(inst store.SyncInstance, rows []plannedRow) []plannedRow {
+	if !store.IsDuplicateVerdict(inst.Sub.Verdict) {
+		return rows
+	}
+	for i := range rows {
+		rows[i].Verdict = store.VerdictDuplicate
+		rows[i].Problem = dupProblem(inst.Sub)
+		rows[i].Explain = explainRow(rows[i])
+	}
+	return rows
+}
+
+func planRowsByGroup(inst store.SyncInstance) []plannedRow {
 	idx := indexEvidence(inst.Evidence)
 
 	// 实例级的毛病：形态不合规、或有单据没配上。
@@ -367,12 +398,15 @@ func explainRow(r plannedRow) string {
 
 // buildRowFields 把一行组装成「报销核对」表的字段。
 func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, appToken string, r plannedRow, dryRun bool) (map[string]any, error) {
-	// 人工审核初值由校验结果决定（docs/30-review/33 §4）：
-	//   全部一致 → 「通过」（服务随后会自动同意审批）
-	//   有问题   → 「驳回」（等人处理；人同意审批后会被覆盖为「通过」）
+	// 人工审核初值由校验结果决定（docs/30-review/33 §4，2026-10-12 收窄）：
+	//   全部一致     → 「通过」（服务随后会自动同意审批）
+	//   对不上(存疑) → 「驳回」（这是真的有问题，等人处理）
+	//   其余(缺件/重复) → 「待审」—— 一张票都还没交、或这单被判重复，都不该显示成
+	//                    "被驳回"（用户实测：缺件的代建空单显示"驳回"，看着像自动拒绝）
 	// 注意：更新已有行时调用方会删掉该字段，绝不覆盖人已做出的判断。
 	failWord := "驳回"
 	passWord := "通过"
+	pendingWord := "待审"
 	if cfg != nil {
 		if v := cfg.Dict.Rules.ReviewFail; v != "" {
 			failWord = v
@@ -380,10 +414,16 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 		if v := cfg.Dict.Rules.ReviewPass; v != "" {
 			passWord = v
 		}
+		if v := cfg.Dict.Rules.ReviewPending; v != "" {
+			pendingWord = v
+		}
 	}
-	initialReview := failWord
-	if r.Verdict == "一致" && r.Problem == "" {
+	initialReview := pendingWord
+	switch {
+	case r.Verdict == "一致" && r.Problem == "":
 		initialReview = passWord
+	case r.Verdict == "存疑":
+		initialReview = failWord
 	}
 
 	f := map[string]any{
@@ -479,10 +519,79 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 		}
 	}
 
+	// ── 「付款记录」：本地没有付款证据时，直接以**发票单表单**为准 ──
+	//
+	// ★ 2026-10-12 用户口径：「发票表里，如果填了付款记录的也要同步」。
+	//   表单里传了、本地却一条付款证据都没有（整单被判重复、或抽取没入库）时，
+	//   这一列会一直空着 —— 这里把表单里的付款附件直接转存进这一列。
+	//   更新路径是"只填空单元格"（blankOnly），服务/人写过的值不会被覆盖。
+	if len(r.PaymentEvs) == 0 && f[R("payment_att")] == nil {
+		if urls := invoiceFormPaymentURLs(ctx, c, r.Sub.InstanceCode); len(urls) > 0 {
+			if err := attachURLs(ctx, c, appToken, f, R("payment_att"), urls, dryRun); err != nil {
+				fmt.Printf("  ⚠ %s「付款记录」从表单转存失败: %v\n", short(r.Sub.InstanceCode), err)
+			}
+		}
+	}
+
 	// ── 核对结论 ──
 	f[R("verdict")] = r.Verdict
 	setStr(R("explain"), r.Explain)
 	return f, nil
+}
+
+// invoiceFormPaymentURLs 读「27发票收集」表单里「付款记录」控件的附件（临时直链）。
+//
+// 直链 24h 失效，所以拿到就立刻转存成多维表格附件（见 attachURLs）。
+func invoiceFormPaymentURLs(ctx context.Context, c *feishu.Client, instanceCode string) []string {
+	if c == nil || instanceCode == "" {
+		return nil
+	}
+	det, _, err := c.GetInstanceDetail(ctx, instanceCode)
+	if err != nil {
+		return nil
+	}
+	ws, err := feishu.ParseForm(det.Form)
+	if err != nil {
+		return nil
+	}
+	for _, w := range ws {
+		if w.Type == "attachmentV2" && strings.Contains(w.Name, "付款记录") {
+			return w.AttachmentURLs()
+		}
+	}
+	return nil
+}
+
+// attachURLs 把若干临时直链下载后上传成多维表格附件，写进某个附件字段。
+func attachURLs(ctx context.Context, c *feishu.Client, appToken string,
+	f map[string]any, slot string, urls []string, dryRun bool) error {
+	var toks []map[string]string
+	for i, u := range urls {
+		if dryRun {
+			toks = append(toks, map[string]string{"file_token": "(dry-run)"})
+			continue
+		}
+		var buf bytes.Buffer
+		res, err := c.DownloadTmpURL(ctx, u, &buf)
+		if err != nil {
+			return fmt.Errorf("下载第 %d 张失败: %w", i+1, err)
+		}
+		name := fmt.Sprintf("付款记录-%d%s", i+1, extByContentType(res.ContentType))
+		tok, err := c.UploadMedia(ctx, appToken, "bitable_image", name, buf.Bytes())
+		if err != nil {
+			return fmt.Errorf("上传第 %d 张失败: %w", i+1, err)
+		}
+		toks = append(toks, map[string]string{"file_token": tok})
+	}
+	if len(toks) == 0 {
+		return nil
+	}
+	if prev, ok := f[slot].([]map[string]string); ok {
+		f[slot] = append(prev, toks...)
+		return nil
+	}
+	f[slot] = toks
+	return nil
 }
 
 // attach 把若干证据的本地图上传进某个附件字段。
@@ -761,37 +870,50 @@ func existingRows(ctx context.Context, cfg *config.Config, c *feishu.Client, app
 	return out, nil
 }
 
-// PurgeInstance 从「报销核对」表删掉某审批实例的**全部行**。
+// PurgeInstance 删掉某审批实例在**「报销核对」+「报销整合」**里的全部行。
 //
-// 用途：审批被退回/撤回时，该单不该继续留在核对表里（需求原话：
+// 用途：审批被退回/撤回时，该单不该继续留在表里（需求原话：
 // "被退回的就剔除掉"）。本地库用 store.DeleteInstance 清，表里用本函数清。
+//
+// ★ 2026-10-12 用户口径：整合表也要清。以前只清核对表，于是"归档过又被作废"的单
+// 会永远躺在「报销整合」里（实测 EA990239 的归档副本就留着错的编号）。
 func PurgeInstance(ctx context.Context, cfg *config.Config, instanceCode string) (int, error) {
-	base, _ := cfg.Base(config.BaseReview)
-	appToken := base.AppToken
-	tableID := cfg.Table(config.BaseReview, "review")
-	if appToken == "" || tableID == "" {
-		appToken = cfg.Feishu.Bitable.AppToken
-		tableID = cfg.Feishu.Bitable.Tables["submission"]
-	}
-	if appToken == "" || tableID == "" {
-		return 0, fmt.Errorf("配置缺少核对表 base/table")
-	}
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
-	rows, err := existingRows(ctx, cfg, client, appToken, tableID)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, r := range rows {
-		if r.Code != instanceCode {
+	total := 0
+	var errs []string
+	// 两张表都要清；旧配置里只有 feishu.bitable.tables.{submission,integrated} 的走兜底。
+	for _, key := range []string{"review", "integrated"} {
+		at, id := "", ""
+		if b, ok := cfg.Base(config.BaseReview); ok {
+			at, id = b.AppToken, cfg.Table(config.BaseReview, key)
+		}
+		if at == "" || id == "" {
+			at = cfg.Feishu.Bitable.AppToken
+			id = cfg.Feishu.Bitable.Tables[key]
+		}
+		if at == "" || id == "" {
 			continue
 		}
-		if err := client.DeleteBitableRecord(ctx, appToken, tableID, r.RecordID); err != nil {
-			return n, fmt.Errorf("删除 record=%s 失败: %w", r.RecordID, err)
+		rows, err := existingRows(ctx, cfg, client, at, id)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", key, err))
+			continue
 		}
-		n++
+		for _, r := range rows {
+			if r.Code != instanceCode {
+				continue
+			}
+			if err := client.DeleteBitableRecord(ctx, at, id, r.RecordID); err != nil {
+				errs = append(errs, fmt.Sprintf("%s 删除 record=%s: %v", key, r.RecordID, err))
+				continue
+			}
+			total++
+		}
 	}
-	return n, nil
+	if len(errs) > 0 {
+		return total, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return total, nil
 }
 
 // ────────────────────────── 补正 ──────────────────────────

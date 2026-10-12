@@ -67,6 +67,12 @@ type Rules struct {
 	// 人工审核写什么。
 	ReviewPass string `yaml:"review_pass"`
 	ReviewFail string `yaml:"review_fail"`
+	// ReviewPending 是"还没法判"时写什么（缺件 = 等人补票；重复 = 等人核）。
+	//
+	// ★ 2026-10-12 用户口径：只有真正**对不上**（存疑）才预置 ReviewFail；
+	//   "还没发票"、"疑似重复"这类该写 ReviewPending —— 以前一律写"驳回"，
+	//   表里看着像"这单被拒了"，人和提交人都会误判。
+	ReviewPending string `yaml:"review_pending"`
 
 	// 流水「发票收集进度」。
 	InvoiceProgressOptions []string `yaml:"invoice_progress_options"`
@@ -318,6 +324,7 @@ func DefaultDict() Dict {
 			DeptAlias:              map[string]string{"工程组": "重装组", "英雄组": "重装组"},
 			ReviewPass:             "通过",
 			ReviewFail:             "驳回",
+			ReviewPending:          "待审",
 			InvoiceProgressOptions: []string{"待办", "已通过"},
 			InvoiceProgressTodo:    "待办",
 			InvoiceProgressDone:    "已通过",

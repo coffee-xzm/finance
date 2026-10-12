@@ -119,3 +119,37 @@ func TestModelReadInvoiceNoDoesNotBlock(t *testing.T) {
 	}
 	t.Log("✓ 模型读出的号码只入库、不参与唯一性判定")
 }
+
+// ★ 2026-10-12 用户口径：「审出了发票重复，对核对结果标记重复」。
+//
+// 被 sha 唯一索引拦下的单，本次没有新证据可存；但判定必须落库，
+// 而且**不能**顺手把已有证据删掉 —— 代建时预填的付款截图就是靠它写「付款记录」列的。
+func TestUpsertSubmissionKeepsEvidence(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	const inst = "INST_DUP"
+
+	ev := mkEvidence(inst, "付款记录", "sha_pay_keep")
+	if err := db.SaveInstanceWithGroups(ctx, mkSub(inst, "缺件"), []Evidence{ev}, nil); err != nil {
+		t.Fatalf("首次入库: %v", err)
+	}
+	sub := mkSub(inst, VerdictDuplicate)
+	sub.DupOwner = "INST_OWNER"
+	if err := db.UpsertSubmission(ctx, sub); err != nil {
+		t.Fatalf("UpsertSubmission: %v", err)
+	}
+
+	insts, err := db.SyncInstanceOne(ctx, inst)
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("读回实例: err=%v n=%d", err, len(insts))
+	}
+	if !IsDuplicateVerdict(insts[0].Sub.Verdict) {
+		t.Errorf("核对判定应写回「%s」，得到 %q", VerdictDuplicate, insts[0].Sub.Verdict)
+	}
+	if insts[0].Sub.DupOwner != "INST_OWNER" {
+		t.Errorf("dup_owner 应落库，得到 %q", insts[0].Sub.DupOwner)
+	}
+	if len(insts[0].Evidence) != 1 {
+		t.Errorf("证据不该被清掉（付款记录列要用它），实际 %d 条", len(insts[0].Evidence))
+	}
+}

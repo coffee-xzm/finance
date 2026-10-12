@@ -121,6 +121,10 @@ type InstanceMeta struct {
 	// Applink 指向审批原单；instanceId 可直接用 instance_code（官方文档确认），
 	// 因此这条链接长期有效，适合放进多维表格给人点。
 	Applink string `json:"applink"`
+	// UUID 是我们建单时给审批实例的幂等键（自建单为空）。
+	// cmd/invoice-backfill 用 `invoice-backfill-<流水行 record_id>` 建单，
+	// 靠它把发票单精确回溯到流水行（见 purchase_no.go）。
+	UUID string `json:"uuid"`
 
 	// buyerIsID 表示 Buyer 里现在装的是**用户 ID**而不是姓名，需要换一次。
 	// 不导出、不入 JSON：它只在 buildMeta 与 resolveBuyerName 之间传一下，
@@ -392,15 +396,36 @@ func run(opts Options) error {
 		}
 		// ★ 整单查重拦截：任意一张图已入库 → 本单即重复报销，立刻停止。
 		//   不跑 OCR（上面已跳过）、不做匹配、不入库。manifest 照写以便追溯。
+		//
+		// ★ 2026-10-12 用户口径：「审出了发票重复，对核对结果标记重复」——
+		//   所以这里仍要**把判定落库**（只更新 submission 行，不碰证据：
+		//   代建时预填的付款截图等既有证据必须留着，付款记录列要用它）。
+		//   否则这张单在「报销核对」里要么没有行，要么停在"缺件"，看不出被拦了。
 		if dupSeen {
 			m.Status = "DUPLICATE"
+			owners := []string{}
+			seenOwner := map[string]bool{}
 			n := 0
 			for _, f := range m.Files {
 				if f.Status == "DUPLICATE" {
 					n++
+					if f.DupOwner != "" && !seenOwner[f.DupOwner] {
+						seenOwner[f.DupOwner] = true
+						owners = append(owners, f.DupOwner)
+					}
 				}
 			}
 			fmt.Printf("      ⛔ 重复报销拦截：本单含 %d 张已入库的图，整单跳过\n", n)
+			if len(owners) > 0 {
+				fmt.Printf("      ⛔ 核对结果 → 「%s」（首次来自 %s）\n",
+					store.VerdictDuplicate, shortID(owners[0]))
+			}
+			// 顺手把「关联采购审批号」也解析了：被拦的单往往没走到这一步，
+			// 而人需要知道"这重复的一张属于哪笔采购"（走 uuid/本地链路，不依赖 OCR）。
+			resolvePurchaseApprovalNo(ctx, cfg, client, db, &m)
+			if err := markDuplicate(ctx, db, &m, owners); err != nil {
+				fmt.Printf("      ⚠ 标重复失败（表里可能仍显示缺件）: %v\n", err)
+			}
 			duplicates++
 			b, _ := json.Marshal(m)
 			mfFile.Write(b)
@@ -1112,6 +1137,11 @@ func buildMeta(cfg *config.Config, code string, detail *feishu.InstanceDetail, w
 		ApprovalName: detail.ApprovalName,
 		Status:       detail.Status,
 		StartTime:    detail.StartTime,
+		// ★ UUID 是**我们自己建单时给的幂等键**（CreateInstance 的 uuid）。
+		//   cmd/invoice-backfill 建单用的是 `invoice-backfill-<流水行 record_id>`，
+		//   所以从它能把发票单精确回溯到那条流水行 → 取到「关联申请单ID」的编号。
+		//   见 purchase_no.purchaseNoFromBackfillUUID。
+		UUID: detail.UUID,
 		// ★ 提交人 = 审批实例的发起人（detail.OpenID），**不是**表单里的「购买人」。
 		//   2026-10-05 用户报「已核对的后两条没有提交人」：那两张单是本人自建的，
 		//   表单「购买人」没选，而旧代码把 发起人 等同于 购买人 → 两个字段一起空。
@@ -1476,10 +1506,13 @@ func invoiceNoSrcOf(f FileMeta) string {
 	return ""
 }
 
-func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
+// submissionOf 把 manifest 的"表单元信息"转成本地 submission 行（不含证据与分组）。
+//
+// 两个调用方共用：saveToDB（正常入库）与 markDuplicate（重复拦截只更新判定）——
+// 两处各写一份字段映射，迟早会漏字段。
+func submissionOf(m *Manifest) store.Submission {
 	sub := store.Submission{
 		InstanceCode: m.InstanceCode,
-		Status:       "",
 		Verdict:      verdictText(m),
 	}
 	if mt := m.Meta; mt != nil {
@@ -1491,7 +1524,7 @@ func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
 		sub.MaterialName = mt.MaterialName
 		sub.Buyer = mt.Buyer
 		sub.FundSource = mt.FundSource
-		sub.Seller = "" // 下面从发票证据里取
+		sub.Seller = "" // 由调用方从发票证据里取
 
 		// 表单元信息：同步「报销核对」需要它们才能填满一行
 		// （以前这些只存在 manifest.jsonl 里，而那个文件每次 extract 都被截断）。
@@ -1516,6 +1549,27 @@ func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
 			sub.Leftover = append(sub.Leftover, store.EvRef(d.Slot, d.Ref))
 		}
 	}
+	return sub
+}
+
+// markDuplicate 把"本单发票重复"的判定写进本地库（**只动 submission 行**）。
+//
+// 为什么不走 saveToDB：那条路会先清空本实例的全部证据 —— 重复拦截时本次没有
+// 新证据，被清掉的却是代建时预填的付款截图（付款记录列就空了）。
+func markDuplicate(ctx context.Context, db *store.DB, m *Manifest, owners []string) error {
+	if db == nil || m == nil || m.InstanceCode == "" {
+		return nil
+	}
+	sub := submissionOf(m)
+	sub.Verdict = store.VerdictDuplicate
+	if len(owners) > 0 {
+		sub.DupOwner = owners[0]
+	}
+	return db.UpsertSubmission(ctx, sub)
+}
+
+func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
+	sub := submissionOf(m)
 	var evs []store.Evidence
 	for _, f := range m.Files {
 		e := store.Evidence{

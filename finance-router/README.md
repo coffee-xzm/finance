@@ -303,8 +303,12 @@ go run ./cmd/remind -dry-run
 | 缺件口径：发票/订单截图/付款记录（流动资金、老师垫付不催付款记录） | `pipeline.missingInvoiceAttachments` |
 | 缺字段口径：方向/金额/备注/关联人 + 付款截图 | `pipeline.missingLedgerFields` |
 | 「登记人」里的插件身份优先配置，否则从服务写过的行上学 | `pipeline.financeIdentity` |
+| 流水行「金额来源」：支出时**只**对流动资金清空，个人/老师垫付保留 | `pipeline.ledgerOverwriteFields` |
+| 核对表「付款记录」：本地无证据时以**发票单表单**为准 | `pipeline.buildRowFields` + `attachURLs` |
+| 核对结果「重复」= 这张图已在别的实例报过（迁移 0012 记首次提交者） | `pipeline.markDuplicate` / `markDupRows` |
+| 「人工审核」初值：一致→通过、存疑→驳回、缺件/重复→待审 | `rules.review_pending`（默认「待审」） |
 
-详见 `docs/30-review/39`。
+详见 `docs/30-review/39` 与 `docs/30-review/42`。
 
 **为什么这条索引重要**：飞书多维表格**没有任何唯一索引能力**，
 "先查重再写入"在飞书上天然是 TOCTOU 竞态（两人同时提交同一张发票，两次查重都会通过）。

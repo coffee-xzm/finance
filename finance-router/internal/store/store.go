@@ -152,7 +152,16 @@ type Submission struct {
 	Remark             string
 	FormProblem        string
 	Leftover           []string // 没配上分组的单据（slot:index），落表时标为待人工
+	// DupOwner 是"这张图最早在哪个实例报过"（见 migrations/0012）。
+	// 非空 = 本实例被判定为重复报销，Verdict 会是"重复"。
+	DupOwner string
 }
+
+// VerdictDuplicate 是"审出重复"时写进「核对结果」的字面量（2026-10-12 用户口径）。
+const VerdictDuplicate = "重复"
+
+// IsDuplicateVerdict 判断判定值是不是"重复"。
+func IsDuplicateVerdict(v string) bool { return strings.TrimSpace(v) == VerdictDuplicate }
 
 // Evidence 是一行证据（一张图）。
 type Evidence struct {
@@ -202,6 +211,69 @@ func (e *DupError) Error() string {
 	return fmt.Sprintf("该图已存在（sha256=%s…，首次来自实例 %s）", short(e.SHA256), e.ExistingInst)
 }
 
+// upsertSubmissionTx 写 submission 行（不碰证据/分组）。
+//
+// 抽成函数是为了让"只更新判定、不动证据"的路径（重复报销标记）复用同一套列映射 ——
+// 两处各写一份列清单，迟早会漏列。
+func upsertSubmissionTx(ctx context.Context, tx *sql.Tx, s Submission, t string) error {
+	deptsJSON := jsonList(s.Departments)
+	leftoverJSON := jsonList(s.Leftover)
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO submission (instance_code, approval_code, approval_name, status,
+			applicant, applicant_dept, material_type, material_name, buyer, fund_source,
+			amount_cent, tax_cent, invoice_date, seller, verdict, first_seen_at, updated_at,
+			applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
+			dachuang, remark, form_problem, leftover_json, applicant_oid,
+			purchase_approval_no, dup_owner)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(instance_code) DO UPDATE SET
+			status=excluded.status, applicant=excluded.applicant,
+			applicant_dept=excluded.applicant_dept,
+			material_type=excluded.material_type, material_name=excluded.material_name,
+			buyer=excluded.buyer, fund_source=excluded.fund_source,
+			amount_cent=excluded.amount_cent, tax_cent=excluded.tax_cent,
+			invoice_date=excluded.invoice_date, seller=excluded.seller,
+			verdict=excluded.verdict, updated_at=excluded.updated_at,
+			applink=excluded.applink, start_time_ms=excluded.start_time_ms,
+			applicant_dept_id=excluded.applicant_dept_id,
+			departments_json=excluded.departments_json, is_alipay=excluded.is_alipay,
+			dachuang=excluded.dachuang, remark=excluded.remark,
+			form_problem=excluded.form_problem, leftover_json=excluded.leftover_json,
+			applicant_oid=excluded.applicant_oid,
+			purchase_approval_no=excluded.purchase_approval_no,
+			dup_owner=excluded.dup_owner`,
+		s.InstanceCode, s.ApprovalCode, s.ApprovalName, s.Status,
+		s.Applicant, s.ApplicantDept, s.MaterialType, s.MaterialName, s.Buyer, s.FundSource,
+		s.AmountCent, s.TaxCent, s.InvoiceDate, s.Seller, s.Verdict, t, t,
+		s.Applink, s.StartTimeMS, s.ApplicantDeptID, deptsJSON, s.IsAlipay,
+		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON, s.ApplicantOID,
+		s.PurchaseApprovalNo, s.DupOwner); err != nil {
+		return fmt.Errorf("写入 submission: %w", err)
+	}
+	return nil
+}
+
+// UpsertSubmission 只写/更新 submission 行 —— 不删证据、不动分组。
+//
+// 用途：**重复报销**的判定留痕（2026-10-12 用户要求「审出重复就标重复」）。
+// 命中重复时本次没有新证据可存，但判定必须落库，否则同步时写不出「重复」；
+// 而 SaveInstanceWithGroups 会先清空本实例证据 —— 那会把代建时预填的
+// 付款截图等既有证据抹掉（付款记录列就空了），所以必须走这条"只更新判定"的路。
+func (d *DB) UpsertSubmission(ctx context.Context, s Submission) error {
+	if s.InstanceCode == "" {
+		return fmt.Errorf("instance_code 不能为空")
+	}
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := upsertSubmissionTx(ctx, tx, s, now()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SaveInstance 保存一个实例及其全部证据，**整体在一个事务里**。
 //
 // 任一条证据命中 sha256 唯一约束 → 整个事务回滚并返回 *DupError。
@@ -220,39 +292,9 @@ func (d *DB) SaveInstanceWithGroups(ctx context.Context, s Submission, evs []Evi
 	defer tx.Rollback()
 
 	t := now()
-	deptsJSON := jsonList(s.Departments)
-	leftoverJSON := jsonList(s.Leftover)
 	// upsert 提交行：同实例重跑时更新业务字段，保留 first_seen_at
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO submission (instance_code, approval_code, approval_name, status,
-			applicant, applicant_dept, material_type, material_name, buyer, fund_source,
-			amount_cent, tax_cent, invoice_date, seller, verdict, first_seen_at, updated_at,
-			applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
-			dachuang, remark, form_problem, leftover_json, applicant_oid,
-			purchase_approval_no)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(instance_code) DO UPDATE SET
-			status=excluded.status, applicant=excluded.applicant,
-			applicant_dept=excluded.applicant_dept,
-			material_type=excluded.material_type, material_name=excluded.material_name,
-			buyer=excluded.buyer, fund_source=excluded.fund_source,
-			amount_cent=excluded.amount_cent, tax_cent=excluded.tax_cent,
-			invoice_date=excluded.invoice_date, seller=excluded.seller,
-			verdict=excluded.verdict, updated_at=excluded.updated_at,
-			applink=excluded.applink, start_time_ms=excluded.start_time_ms,
-			applicant_dept_id=excluded.applicant_dept_id,
-			departments_json=excluded.departments_json, is_alipay=excluded.is_alipay,
-			dachuang=excluded.dachuang, remark=excluded.remark,
-			form_problem=excluded.form_problem, leftover_json=excluded.leftover_json,
-			applicant_oid=excluded.applicant_oid,
-			purchase_approval_no=excluded.purchase_approval_no`,
-		s.InstanceCode, s.ApprovalCode, s.ApprovalName, s.Status,
-		s.Applicant, s.ApplicantDept, s.MaterialType, s.MaterialName, s.Buyer, s.FundSource,
-		s.AmountCent, s.TaxCent, s.InvoiceDate, s.Seller, s.Verdict, t, t,
-		s.Applink, s.StartTimeMS, s.ApplicantDeptID, deptsJSON, s.IsAlipay,
-		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON, s.ApplicantOID,
-		s.PurchaseApprovalNo); err != nil {
-		return fmt.Errorf("写入 submission: %w", err)
+	if err := upsertSubmissionTx(ctx, tx, s, t); err != nil {
+		return err
 	}
 
 	// ★ 同实例重跑：先清掉本实例的旧证据行。

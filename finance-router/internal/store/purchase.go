@@ -102,6 +102,19 @@ func (d *DB) SetPurchaseDraft(ctx context.Context, instanceCode, state, lastErr 
 	return err
 }
 
+// DeletePurchase 删掉某采购的本地留痕（它作废之后用）。
+//
+// 用途：采购审批"已通过 → 事后被撤回/拒绝"时，它写过的流水行/申请表行都要清掉，
+// 本地这条 purchase_sync 也必须一起清 —— 留着它，补漏扫描会以为"这单处理过了"。
+func (d *DB) DeletePurchase(ctx context.Context, instanceCode string) error {
+	if instanceCode == "" {
+		return nil
+	}
+	_, err := d.sql.ExecContext(ctx,
+		`DELETE FROM purchase_sync WHERE purchase_instance_code = ?`, instanceCode)
+	return err
+}
+
 // PurchaseByLedgerRecord 反查：某条流水行是哪笔采购写的（结算登记单时要用它
 // 判断"这笔采购的明细是否都登记完了"）。
 func (d *DB) PurchaseByLedgerRecord(ctx context.Context, recordID string) (*PurchaseSync, bool, error) {

@@ -544,20 +544,23 @@ func (c *Client) post(ctx context.Context, path string, payload any) (json.RawMe
 
 // InstanceDetail 审批实例详情。原始字节由调用方另行落盘。
 type InstanceDetail struct {
-	ApprovalCode string         `json:"approval_code"`
-	ApprovalName string         `json:"approval_name"`
-	InstanceCode string         `json:"instance_code"`
-	SerialNumber string         `json:"serial_number"` // 审批编号（人看到的"单号"，如 202609300005）
-	DepartmentID string         `json:"department_id"` // 发起人部门 ID（需另查名称）
-	Status       string         `json:"status"`
-	StartTime    string         `json:"start_time"`
-	EndTime      string         `json:"end_time"`
-	UserID       string         `json:"user_id"`  // 提交人 user_id
-	OpenID       string         `json:"open_id"`  // 提交人 open_id（写"人员"字段要用）
-	Reverted     bool           `json:"reverted"` // 是否处于"被退回待重提"状态
-	Form         string         `json:"form"`     // JSON 字符串
-	Timeline     []TimelineItem `json:"timeline"`
-	TaskList     []TaskItem     `json:"task_list"`
+	ApprovalCode string `json:"approval_code"`
+	ApprovalName string `json:"approval_name"`
+	InstanceCode string `json:"instance_code"`
+	SerialNumber string `json:"serial_number"` // 审批编号（人看到的"单号"，如 202609300005）
+	DepartmentID string `json:"department_id"` // 发起人部门 ID（需另查名称）
+	Status       string `json:"status"`
+	StartTime    string `json:"start_time"`
+	EndTime      string `json:"end_time"`
+	UserID       string `json:"user_id"`  // 提交人 user_id
+	OpenID       string `json:"open_id"`  // 提交人 open_id（写"人员"字段要用）
+	Reverted     bool   `json:"reverted"` // 是否处于"被退回待重提"状态
+	// UUID 是**建单方**给审批实例的幂等键（客户端自建单为空）。
+	// 我们代建发票单时用 `invoice-backfill-<流水行 record_id>`，靠它精确回溯流水行。
+	UUID     string         `json:"uuid"`
+	Form     string         `json:"form"` // JSON 字符串
+	Timeline []TimelineItem `json:"timeline"`
+	TaskList []TaskItem     `json:"task_list"`
 }
 
 // TimelineItem 是审批实例时间线上的一条（START / PASS / …）。
