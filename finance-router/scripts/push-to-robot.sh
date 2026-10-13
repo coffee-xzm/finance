@@ -15,14 +15,22 @@
 set -euo pipefail
 
 # 机器人地址**会变**：2026-10-08 实测它的局域网 IP 从 192.168.1.3 变成了
-# 172.22.66.19（旧 IP 连接超时）。所以默认先试 Tailscale 的 MagicDNS 名字（wdr），
-# 连不上再退回老局域网 IP。要指定就传 ROBOT=用户@主机。
+# 172.22.66.19（旧 IP 连接超时）。所以按 Tailscale MagicDNS（wdr）→ 新/旧局域网 IP
+# 的顺序探活。要指定就直接传 ROBOT=用户@主机。
+#
+# ★ 2026-10-13 改动：原来用 `cat < /dev/null > /dev/tcp/host/22` 探活，但它在本机
+#   沙箱里不可用（探活失败 → 退回 192.168.1.3 → 推送超时 2 分钟白等）。改成用真
+#   ssh + BatchMode 探活，并把 172.22.66.19 加进候选。
 default_robot() {
-    if timeout 5 bash -c 'cat < /dev/null > /dev/tcp/wdr/22' 2>/dev/null; then
-        echo "wdr@wdr"
-    else
-        echo "wdr@192.168.1.3"
-    fi
+    local h
+    for h in wdr 172.22.66.19 192.168.1.3; do
+        if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o BatchMode=yes -o ConnectTimeout=5 "wdr@$h" true 2>/dev/null; then
+            echo "wdr@$h"
+            return
+        fi
+    done
+    echo "wdr@192.168.1.3"
 }
 ROBOT="${ROBOT:-$(default_robot)}"
 REPO_DIR="${ROBOT_REPO:-/home/wdr/finance}"
