@@ -78,8 +78,9 @@
     `ResyncPurchaseRequest` 各调一次；
   - `buildRequestFields`：`info.ApproverOpenID` 非空时写 `[]map{{"id": open_id}}`。
 - `internal/pipeline/extract.go`：新增 `firstString`（`personValue` 改为它的包装）——
-  认纯字符串 / 数字 / `[{"text":…}]` / `[{"name":…}]` / `[{"open_id":…}]` / `["ou_…"]`
-  多种形态；关联控件的值形态尚未实测过，先兜住。
+  认纯字符串 / 数字 / `[{"text":…}]` / `[{"name":…}]` / `[{"open_id":…}]` / `["ou_…"]`，
+  以及再包一层的情况（`{"value":[{"text":…}]}`、`{"options":[{"name":…}]}`，最多递归 3 层）；
+  关联控件的值形态尚未实测过，先兜住。
 - `internal/feishu/client.go`：新增 `GetUserIdentity`（一次拿到 open_id/user_id/name），
   `GetUserName` 改为它的包装。
 - `internal/bitable/schema.go`：契约里「项目组」→「所属项目组」，新增「项目审批负责人」(TypeUser)；
@@ -101,6 +102,10 @@
   1. 采购申请表新行的「所属项目组」「项目名称」有值；
   2. 「项目审批负责人」是**人**（头像+姓名），不是 `ou_…` 乱码；
   3. 服务日志里有 `项目审批负责人=<姓名>`。
+
+若第 1 条读空（日志会出现"没有读到「所属项目组」"），说明关联控件给的值形态比
+`firstString` 认的还怪 —— 用 `go run ./.scratch/instprobe -codes <code> -form -raw`
+把那张单的原始 JSON 打出来，照着补一个分支即可（**只读**，不动线上数据）。
 
 ## 6. 教训
 

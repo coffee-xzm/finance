@@ -1212,9 +1212,16 @@ func personValue(raw json.RawMessage) string {
 // 为什么单列一个函数：审批控件的值形态随控件类型变化 —— radioV2 / input 给纯文本，
 // contact 给用户 ID，**多维表格关联**控件（2026-10-13 采购审批新表单）的值可能包成
 // 对象或数组。只认 strVal 一种形态会静默读空。
-// 认的形态：纯字符串、数字、富文本片段数组（text）、对象数组里的 name/text、
-// 对象数组里的 open_id/id/user_id、纯字符串数组的第一项。
+// 认的形态：纯字符串、数字、富文本片段数组（text）、对象/对象数组里的 name/text、
+// 对象数组里的 open_id/id/user_id、纯字符串数组的第一项，
+// 以及再包一层的情况（如 `{"value":[{"text":"步兵组"}]}`）。
 func firstString(raw json.RawMessage) string {
+	return firstStringDepth(raw, 0)
+}
+
+// firstStringDepth 是 firstString 的实现：depth 只在"对象里还包着对象/数组"时递归，
+// 上限 3 层（真实控件值不会更深），避免病态输入把栈打爆。
+func firstStringDepth(raw json.RawMessage, depth int) string {
 	if s := jsonRawToString(raw); s != "" {
 		return s
 	}
@@ -1232,10 +1239,35 @@ func firstString(raw json.RawMessage) string {
 			}
 		}
 	}
-	// 纯字符串数组：["ou_xxx"]
+	// 纯字符串数组：["ou_xxx"] / ["步兵组"]
 	var arr []string
 	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
 		return strings.TrimSpace(arr[0])
+	}
+	if depth >= 3 {
+		return ""
+	}
+	// 单个对象：关联控件可能给 {"text":…} / {"name":…} / {"value":…} / {"value":[{"text":…}]}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		for _, k := range []string{"text", "name", "value", "id"} {
+			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		for _, k := range []string{"value", "text", "name", "options"} {
+			v, ok := obj[k]
+			if !ok || v == nil {
+				continue
+			}
+			b, err := json.Marshal(v)
+			if err != nil || string(b) == "null" {
+				continue
+			}
+			if s := firstStringDepth(b, depth+1); s != "" {
+				return s
+			}
+		}
 	}
 	return ""
 }

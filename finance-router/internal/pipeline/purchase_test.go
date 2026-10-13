@@ -362,6 +362,10 @@ func TestFirstString(t *testing.T) {
 		{`[{"name":"拉簧"}]`, "拉簧"},
 		{`[{"open_id":"ou_x"}]`, "ou_x"},
 		{`["u7x2k9qz"]`, "u7x2k9qz"},
+		{`["步兵组"]`, "步兵组"},
+		{`{"text":"步兵组"}`, "步兵组"},
+		{`{"value":[{"text":"步兵组"}]}`, "步兵组"},
+		{`{"options":[{"name":"飞镖组"}]}`, "飞镖组"},
 		{`{}`, ""},
 	}
 	for _, c := range cases {
