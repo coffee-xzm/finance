@@ -390,7 +390,8 @@ func buildRegisterNotice(cfg *config.Config, info *purchaseInfo) string {
 	for i, it := range info.Items {
 		fmt.Fprintf(&b, "\n%d. %s　金额 %.2f", i+1, it.Name, ledgerAmount(it))
 		if it.Qty > 0 {
-			fmt.Fprintf(&b, "（%s × %s）", trimNum(it.Amount), trimNum(it.Qty))
+			// 金额已经是总价（2026-10-12 口径），数量只是补充信息，别写成"单价 × 数量"
+			fmt.Fprintf(&b, "（数量 %s）", trimNum(it.Qty))
 		}
 		fmt.Fprintf(&b, "\n   备注请照抄：%s", ledgerNote(info, it))
 	}

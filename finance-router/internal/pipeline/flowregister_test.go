@@ -82,7 +82,7 @@ func TestParseFlowForm(t *testing.T) {
 	}
 }
 
-// TestBuildFlowRegisterForm 代建登记单的预填：类型=支出、支出金额=单价×数量、
+// TestBuildFlowRegisterForm 代建登记单的预填：类型=支出、支出金额=表单金额（总价，2026-10-12 口径）、
 // 转账日期=采购完成时间（RFC3339）、备注=项目名+品名规格数量。
 func TestBuildFlowRegisterForm(t *testing.T) {
 	cfg := flowCfg()
@@ -104,8 +104,8 @@ func TestBuildFlowRegisterForm(t *testing.T) {
 		t.Errorf("类型应预填「支出」的选项 value，实际 %v", kind["value"])
 	}
 	exp := formItem(t, form, C("expense_amount"))
-	if exp == nil || exp["type"] != "amount" || exp["value"] != 62.9 || exp["currency"] != "CNY" {
-		t.Errorf("支出金额应预填 31.45×2=62.9：%#v", exp)
+	if exp == nil || exp["type"] != "amount" || exp["value"] != 31.45 || exp["currency"] != "CNY" {
+		t.Errorf("支出金额应预填表单金额（总价）31.45：%#v", exp)
 	}
 	d := formItem(t, form, C("date"))
 	if d == nil || d["type"] != "date" {
@@ -290,9 +290,9 @@ func TestBuildRegisterNotice(t *testing.T) {
 	text := buildRegisterNotice(cfg, info)
 	for _, want := range []string{
 		"采购审批「耗材（接口焊锡洗板水）」已通过，请为下面 2 笔流水各发一张「27-流水登记」",
-		"1. 焊锡　金额 62.90（31.45 × 2）",
+		"1. 焊锡　金额 31.45（数量 2）",
 		"备注请照抄：耗材（接口焊锡洗板水） ｜ 焊锡 ×2",
-		"2. 洗板水　金额 27.60（27.6 × 1）",
+		"2. 洗板水　金额 27.60（数量 1）",
 		"备注请照抄：耗材（接口焊锡洗板水） ｜ 洗板水 ×1",
 		"类型选「支出」",
 	} {
@@ -312,7 +312,7 @@ func TestBuildRegisterDraftNotice(t *testing.T) {
 	text := buildRegisterDraftNotice(cfg, info, []string{"REG-1", "REG-2"})
 	for _, want := range []string{
 		"已通过，代建了 2 张「27-流水登记」待你补齐",
-		"1. 焊锡（62.90）",
+		"1. 焊锡（31.45）",
 		"2. 洗板水（27.60）",
 		"补：转账日期 / 转账截图 / 金额来源 / 金额去向",
 		"全部明细登记完后自动开「27发票收集」",

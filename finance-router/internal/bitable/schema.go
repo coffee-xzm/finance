@@ -232,7 +232,7 @@ func PurchaseRequestTable() Table {
 			Options: RealProjectGroups, SourceOfTruth: "form"},
 		{Name: "费用明细_名称", Type: TypeText, SourceOfTruth: "form"},
 		{Name: "费用明细_金额", Type: TypeNumber, Formatter: "0.00", SourceOfTruth: "form"},
-		{Name: "费用明细_数量", Type: TypeNumber, Formatter: "0.00", SourceOfTruth: "form"},
+		// ★ 2026-10-12 用户把「数量」从采购审批表单里删了 → 契约里也去掉（不再登记、不再重建）。
 		{Name: "商品图片", Type: TypeAttachment,
 			Note: "审批里的商品图片（临时直链 24h 失效）→ 转存为附件，长期有效", SourceOfTruth: "image"},
 		{Name: "采购事由", Type: TypeText, SourceOfTruth: "form"},

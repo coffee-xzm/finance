@@ -174,8 +174,8 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 					writeDeniedHint(ctx, client, cfg, flowBase.AppToken, err))
 			}
 			ledgerIDs = append(ledgerIDs, recID)
-			fmt.Printf("  ✓ 流水行 %d record=%s 金额=%.2f（单价 %g × %s）科目=%s\n",
-				i+1, recID, ledgerAmount(it), it.Amount,
+			fmt.Printf("  ✓ 流水行 %d record=%s 金额=%.2f（表单金额=总价，数量 %s）科目=%s\n",
+				i+1, recID, ledgerAmount(it),
 				strconv.FormatFloat(it.Qty, 'f', -1, 64), cfg.SubjectForGroup(info.ProjectGroup))
 		}
 	}
@@ -542,8 +542,8 @@ func parseFieldList(raw json.RawMessage) []purchaseItem {
 
 // buildLedgerFields 把一条明细组装成「27 - 收支表」的一行。
 //
-// ★ 金额口径（用户 2026-09-21 指出）：采购表单「费用明细」里的 **金额是单价**，
-// 流水行的金额必须是 **单价 × 数量**。见 ledgerAmount()。
+// ★ 金额口径（用户 2026-10-12 更正）：采购表单「费用明细」里的 **金额就是总价**，
+// 流水行**直接照抄**，不要再乘数量。见 ledgerAmount()。
 //
 // ★ 关联人（用户 2026-09-21 指出，线上表 2026-09-21 新增该列，type=11 人员）：
 // 填**这行流水对应审批的提交人**，即采购审批的发起人（open_id）。
@@ -580,14 +580,12 @@ func buildLedgerFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	return f
 }
 
-// ledgerAmount 算流水行该写的金额 = **单价 × 数量**。
+// ledgerAmount 算流水行该写的金额 = 采购表单「费用明细」里的 **金额（总价）**。
 //
-// 采购表单「费用明细」里的字段名叫「金额」，但填的是**单价**（用户 2026-09-21 明确）；
-// 数量缺失/为 0 时按 1 件处理（宁可按单价记，也不要乘出个 0 把金额抹掉）。
+// ★ 2026-10-12 用户更正：这一格填的就是**总价**（不是单价），所以直接照抄。
+// 旧口径（2026-09-21）当成"单价 × 数量"，把数量 >1 的行全写大了 ——
+// 数量只作为信息留在「🔗 备注」和采购申请表的「费用明细_数量」里。
 func ledgerAmount(it purchaseItem) float64 {
-	if it.Qty > 0 {
-		return it.Amount * it.Qty
-	}
 	return it.Amount
 }
 
@@ -633,9 +631,8 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	if it.Amount != 0 {
 		f[F("detail_amount")] = it.Amount
 	}
-	if it.Qty != 0 {
-		f[F("detail_qty")] = it.Qty
-	}
+	// ★ 2026-10-12 用户把「数量」从采购审批表单里删了：这一列不再登记
+	//   （字典里的 fields.purchase.detail_qty 也一并去掉，purchase-request-init 不会再建它）。
 	return f
 }
 

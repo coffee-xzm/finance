@@ -44,7 +44,6 @@ func main() {
 		"★写：创建一个「采购审批」测试实例（2 条费用明细，走完整采购→流水登记链路）")
 	purchaseGroup := flag.String("purchase-group", "视觉组", "-create-purchase 的项目组")
 	purchaseAmounts := flag.String("purchase-amounts", "12.5,7", "-create-purchase 的各条明细单价（逗号分隔）")
-	purchaseQtys := flag.String("purchase-qtys", "2,1", "-create-purchase 的各条明细数量（逗号分隔）")
 	createReg := flag.Bool("create-register", false,
 		"★写：创建一张「27-流水登记」测试实例（用于联调 notify→覆盖流水→开票 全链路）")
 	regKind := flag.String("reg-kind", "支出", "-create-register 的类型：转入/支出")
@@ -125,7 +124,7 @@ func main() {
 		runCreate(ctx, c, *code, *user, *prefillDept, *prefillDeptID, *uuid)
 		return
 	case *createPurchase:
-		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *purchaseQtys, *uuid)
+		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *uuid)
 		return
 	case *createReg:
 		u := *regUser
@@ -220,7 +219,7 @@ func runCreate(ctx context.Context, c *feishu.Client, code, user, deptName, dept
 // 只能是"一条采购审批通过"。用测试审批表单（`采购审批 - 27Test`）建单即为此用途。
 // ★ 会真的写飞书：建实例 + （可再 -approve）同意，并触发下游流水登记/开票。
 func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client,
-	user, group, amounts, qtys, uuid string) {
+	user, group, amounts, uuid string) {
 
 	appr, ok := cfg.ApprovalByRole(config.RolePurchase)
 	if !ok || appr.Code == "" {
@@ -230,22 +229,16 @@ func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client
 		uuid = "probe-purchase-" + time.Now().Format("20060102T150405")
 	}
 	amts := splitFloats(amounts)
-	qs := splitFloats(qtys)
 	nameID := cfg.Control(config.RolePurchase, "detail_name")
 	amtID := cfg.Control(config.RolePurchase, "detail_amount")
-	qtyID := cfg.Control(config.RolePurchase, "detail_qty")
 
 	var rows [][]map[string]any
 	names := []string{"流程测试-明细A", "流程测试-明细B", "流程测试-明细C"}
 	for i, a := range amts {
-		q := 1.0
-		if i < len(qs) {
-			q = qs[i]
-		}
+		// ★ 2026-10-12：采购表单里的「数量」已被用户删除，明细只留 名称+金额
 		rows = append(rows, []map[string]any{
 			{"id": nameID, "type": "input", "value": names[i%len(names)]},
 			{"id": amtID, "type": "amount", "value": a, "currency": "CNY"},
-			{"id": qtyID, "type": "number", "value": q},
 		})
 	}
 	form := []map[string]any{

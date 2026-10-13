@@ -207,19 +207,20 @@ func DefaultDict() Dict {
 			//   "group" / "personal_advance" 只存在于**采购申请表**
 			//   （镜像表/参考表没有这两列，所以读镜像时永远不会去取它们）。
 			"purchase": {
-				"apply_link":      "申请编号",
-				"apply_status":    "申请状态",
-				"flow":            "审批流程",
-				"start_time":      "发起时间",
-				"finish_time":     "完成时间",
-				"applicant":       "发起人",
-				"applicant_dept":  "发起人部门",
-				"category":        "采购类别",
-				"group":           "项目组",
-				"project_name":    "项目名称",
-				"detail_name":     "费用明细_名称",
-				"detail_amount":   "费用明细_金额",
-				"detail_qty":      "费用明细_数量",
+				"apply_link":     "申请编号",
+				"apply_status":   "申请状态",
+				"flow":           "审批流程",
+				"start_time":     "发起时间",
+				"finish_time":    "完成时间",
+				"applicant":      "发起人",
+				"applicant_dept": "发起人部门",
+				"category":       "采购类别",
+				"group":          "项目组",
+				"project_name":   "项目名称",
+				"detail_name":    "费用明细_名称",
+				"detail_amount":  "费用明细_金额",
+				// ★ 2026-10-12 用户把「数量」从采购审批表单里删了 → 不再登记这一列
+				//   （原来叫「费用明细_数量」；表里已有的历史值不动，只是不再写、不再建）。
 				"image":           "商品图片",
 				"reason":          "采购事由",
 				"expect_delivery": "期望交付时间",
@@ -246,10 +247,11 @@ func DefaultDict() Dict {
 				"project_name": "widget17812356472430001",
 				"detail":       "widget16510609006710001",
 				"image":        "widget16510609389860001",
-				// 「费用明细」明细控件里的三个子控件（建单/测试要用）
+				// 「费用明细」明细控件里的子控件（建单/测试要用）。
+				// ★ 2026-10-12 用户把表单里的「数量」删了 → 这里也去掉（留着会让
+				//   approvalprobe 建出一张带已删控件的单，飞书直接 1390001 拒）。
 				"detail_name":   "widget16510609105290001",
 				"detail_amount": "widget16510609358260001",
-				"detail_qty":    "widget16510609215120001",
 			},
 			// 「27-流水登记」表单控件（2026-09-21 只读读到的 8 个控件）。
 			RoleLedgerRegister: {

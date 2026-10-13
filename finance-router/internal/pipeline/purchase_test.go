@@ -119,9 +119,9 @@ func TestBuildLedgerFields(t *testing.T) {
 	if f[cfg.Field("ledger", "subject")] != "项目组物资" {
 		t.Errorf("科目 = %v，重装组应为项目组物资", f[cfg.Field("ledger", "subject")])
 	}
-	// 金额 = 单价 × 数量（用户 2026-09-21 明确「金额」是单价）：234 × 2 = 468
-	if f[cfg.Field("ledger", "amount")] != 468.0 {
-		t.Errorf("金额 = %v，应为 单价234 × 数量2 = 468", f[cfg.Field("ledger", "amount")])
+	// 金额 = 表单里的「金额」原值（用户 2026-10-12 更正：它是**总价**）：234
+	if f[cfg.Field("ledger", "amount")] != 234.0 {
+		t.Errorf("金额 = %v，应直接照抄表单金额 234（总价，不再乘数量）", f[cfg.Field("ledger", "amount")])
 	}
 	if f[cfg.Field("ledger", "invoice_progress")] != "待办" {
 		t.Errorf("进度初值 = %v", f[cfg.Field("ledger", "invoice_progress")])
@@ -174,7 +174,6 @@ func TestBuildRequestFields(t *testing.T) {
 		cfg.Field("purchase", "applicant_dept"): "视觉组",
 		cfg.Field("purchase", "detail_name"):    "213",
 		cfg.Field("purchase", "detail_amount"):  234.0,
-		cfg.Field("purchase", "detail_qty"):     5.0,
 		cfg.Field("purchase", "start_time"):     int64(111),
 		cfg.Field("purchase", "finish_time"):    int64(222),
 	}
@@ -298,20 +297,23 @@ func TestBuildInvoiceFormNameOptional(t *testing.T) {
 	}
 }
 
-// TestLedgerAmount 金额口径：采购表单里的「金额」是**单价**，流水行要写 单价 × 数量。
-// 用户 2026-09-21 实测案例：焊锡 31.45 × 2 → 62.90（原来只写了 31.45）。
+// TestLedgerAmount 金额口径：采购表单里的「金额」**就是总价**，流水行直接照抄。
+//
+// ★ 2026-10-12 用户更正（推翻 2026-09-21 的"单价×数量"）：焊锡那笔表单金额 31.45
+//
+//	就是总价，数量 2 只是信息 —— 旧口径会写成 62.90，把账记大一倍。
 func TestLedgerAmount(t *testing.T) {
 	cases := []struct {
 		name string
 		it   purchaseItem
 		want float64
 	}{
-		{"单价×数量", purchaseItem{Amount: 31.45, Qty: 2}, 62.9},
+		{"总价照抄（数量 2）", purchaseItem{Amount: 31.45, Qty: 2}, 31.45},
 		{"数量为 1", purchaseItem{Amount: 48.4, Qty: 1}, 48.4},
-		{"数量缺失按 1 件", purchaseItem{Amount: 27.6}, 27.6},
-		{"数量为 0 按 1 件", purchaseItem{Amount: 27.6, Qty: 0}, 27.6},
-		{"数量为负按 1 件", purchaseItem{Amount: 27.6, Qty: -3}, 27.6},
-		{"整数数量", purchaseItem{Amount: 23, Qty: 4}, 92},
+		{"数量缺失", purchaseItem{Amount: 27.6}, 27.6},
+		{"数量为 0", purchaseItem{Amount: 27.6, Qty: 0}, 27.6},
+		{"数量为负", purchaseItem{Amount: 27.6, Qty: -3}, 27.6},
+		{"整数总价", purchaseItem{Amount: 23, Qty: 4}, 23},
 	}
 	for _, c := range cases {
 		if got := ledgerAmount(c.it); got != c.want {
@@ -319,12 +321,12 @@ func TestLedgerAmount(t *testing.T) {
 		}
 	}
 
-	// 流水行的「🔗 金额」必须落到乘积上
+	// 流水行的「🔗 金额」必须等于表单金额本身（不再乘数量）
 	cfg := &config.Config{}
 	cfg.Dict = config.DefaultDict()
 	info := &purchaseInfo{ProjectGroup: "硬件组", ProjectName: "耗材"}
 	f := buildLedgerFields(cfg, info, purchaseItem{Name: "焊锡", Amount: 31.45, Qty: 2}, "", "", 0)
-	if got := f[cfg.Field("ledger", "amount")]; got != 62.9 {
-		t.Errorf("流水行金额 = %v, want 62.9（单价×数量）", got)
+	if got := f[cfg.Field("ledger", "amount")]; got != 31.45 {
+		t.Errorf("流水行金额 = %v, want 31.45（表单金额=总价）", got)
 	}
 }
