@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/coffee/finance-router/internal/config"
+	"github.com/coffee/finance-router/internal/feishu"
 )
 
 func TestInstanceCodeFromSourceID(t *testing.T) {
@@ -328,5 +329,95 @@ func TestLedgerAmount(t *testing.T) {
 	f := buildLedgerFields(cfg, info, purchaseItem{Name: "焊锡", Amount: 31.45, Qty: 2}, "", "", 0)
 	if got := f[cfg.Field("ledger", "amount")]; got != 31.45 {
 		t.Errorf("流水行金额 = %v, want 31.45（表单金额=总价）", got)
+	}
+}
+
+// TestParseFieldListNewChildNames 2026-10-13 表单把费用明细的子控件改名成
+// 「名称（标注数量，如：轴承*3）」「金额（总价）」—— 解析必须仍然认得出，
+// 而且**不能**把名称里的「数量」当成数量列（那会让数量凭空冒出来）。
+func TestParseFieldListNewChildNames(t *testing.T) {
+	raw := []byte(`[[
+	  {"id":"a","name":"名称（标注数量，如：轴承*3）","type":"input","value":"轴承*3"},
+	  {"id":"b","name":"金额（总价）","type":"amount","value":88.5}
+	]]`)
+	items := parseFieldList(raw)
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	if items[0].Name != "轴承*3" || items[0].Amount != 88.5 {
+		t.Errorf("新子控件名解析错误: %+v", items[0])
+	}
+	if items[0].Qty != 0 {
+		t.Errorf("「名称（标注数量…）」不该被当成数量列，Qty = %v", items[0].Qty)
+	}
+}
+
+// TestFirstString 锁住"控件值的多种形态"——多维表格关联控件的值可能包成
+// 对象/数组，只认纯字符串会静默读空（2026-10-13 采购审批换成关联控件）。
+func TestFirstString(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{`"步兵组"`, "步兵组"},
+		{`42`, "42"},
+		{`[{"text":"飞镖组"}]`, "飞镖组"},
+		{`[{"name":"拉簧"}]`, "拉簧"},
+		{`[{"open_id":"ou_x"}]`, "ou_x"},
+		{`["u7x2k9qz"]`, "u7x2k9qz"},
+		{`{}`, ""},
+	}
+	for _, c := range cases {
+		if got := firstString([]byte(c.raw)); got != c.want {
+			t.Errorf("firstString(%s) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+}
+
+// TestParsePurchaseNewLinkedForm 锁住 2026-10-13 新采购表单的解析：
+// 「所属项目组」「项目名称」是多维表格关联控件（radioV2），
+// 「项目审批负责人」是 contact 控件（给的是用户 ID，写表前要换 open_id）。
+func TestParsePurchaseNewLinkedForm(t *testing.T) {
+	form := `[
+	  {"id":"w1","name":"所属项目组","type":"radioV2","value":"哨兵组"},
+	  {"id":"w2","name":"采购类别","type":"radioV2","value":"机械成品件"},
+	  {"id":"w3","name":"项目名称","type":"radioV2","value":"小弹丸三摩擦发射机构"},
+	  {"id":"w4","name":"项目审批负责人","type":"contact","value":["u_probe01"]},
+	  {"id":"w5","name":"费用明细","type":"fieldList","value":[[
+	     {"id":"w5a","name":"名称（标注数量，如：轴承*3）","type":"input","value":"2006 摩擦轮"},
+	     {"id":"w5b","name":"金额（总价）","type":"amount","value":105}
+	  ]]}
+	]`
+	info, err := parsePurchase(&feishu.InstanceDetail{
+		InstanceCode: "C-1", SerialNumber: "202610130006", Status: "APPROVED", Form: form,
+	})
+	if err != nil {
+		t.Fatalf("parsePurchase 失败: %v", err)
+	}
+	if info.ProjectGroup != "哨兵组" {
+		t.Errorf("所属项目组 = %q", info.ProjectGroup)
+	}
+	if info.ProjectName != "小弹丸三摩擦发射机构" {
+		t.Errorf("项目名称 = %q", info.ProjectName)
+	}
+	if info.ProjectApproverID != "u_probe01" {
+		t.Errorf("项目审批负责人原始 ID = %q", info.ProjectApproverID)
+	}
+	if len(info.Items) != 1 || info.Items[0].Name != "2006 摩擦轮" || info.Items[0].Amount != 105 {
+		t.Errorf("明细解析错误: %+v", info.Items)
+	}
+
+	// 写采购申请表：负责人只能用解析出来的 open_id（原始 user_id 不许写进人员列）。
+	cfg := &config.Config{}
+	cfg.Dict = config.DefaultDict()
+	if _, ok := buildRequestFields(cfg, info, info.Items[0], "")[cfg.Field("purchase", "approver")]; ok {
+		t.Error("还没解析出 open_id 时不该写「项目审批负责人」")
+	}
+	info.ApproverOpenID = "ou_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	f := buildRequestFields(cfg, info, info.Items[0], "")
+	arr, ok := f[cfg.Field("purchase", "approver")].([]map[string]any)
+	if !ok || len(arr) != 1 || arr[0]["id"] != "ou_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Errorf("项目审批负责人（人员字段）格式不对: %#v", f[cfg.Field("purchase", "approver")])
+	}
+	if cfg.Field("purchase", "group") != "所属项目组" || cfg.Field("purchase", "approver") != "项目审批负责人" {
+		t.Errorf("字典里的列名没跟上新表单: group=%q approver=%q",
+			cfg.Field("purchase", "group"), cfg.Field("purchase", "approver"))
 	}
 }

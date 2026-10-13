@@ -47,10 +47,16 @@ type purchaseInfo struct {
 	ProjectGroup  string
 	Category      string
 	ProjectName   string
-	Items         []purchaseItem
-	Images        []string // 「商品图片」的临时直链（24h 有效，用来转存成附件）
-	StartTimeMS   int64
-	FinishTimeMS  int64
+	// ★ 2026-10-13 新表单第三个关联控件「项目审批负责人」（contact 人员）。
+	//   ProjectApproverID 是控件给的原样 ID（实测是 user_id），ApproverOpenID 是解析结果，
+	//   写采购申请表的**人员**列只能用 open_id。
+	ProjectApproverID   string
+	ApproverOpenID      string
+	ProjectApproverName string // 仅用于日志/人读，不写表
+	Items               []purchaseItem
+	Images              []string // 「商品图片」的临时直链（24h 有效，用来转存成附件）
+	StartTimeMS         int64
+	FinishTimeMS        int64
 }
 
 type purchaseItem struct {
@@ -109,8 +115,17 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	if status != "APPROVED" {
 		return fmt.Errorf("采购实例 %s 状态是 %s（只处理 APPROVED）", short(opts.Instance), detail.Status)
 	}
-	fmt.Printf("▶ 采购 %s 通过：项目组=%s 明细=%d 条 提交人=%s\n",
-		short(info.InstanceCode), info.ProjectGroup, len(info.Items), info.ApplicantID)
+	// 「项目审批负责人」（contact 控件）要换成 open_id 才能写进人员列。
+	resolveApproverOpenID(ctx, client, info)
+	approverLog := info.ProjectApproverName
+	if approverLog == "" {
+		approverLog = info.ProjectApproverID
+	}
+	if approverLog == "" {
+		approverLog = "（未填）"
+	}
+	fmt.Printf("▶ 采购 %s 通过：所属项目组=%s 明细=%d 条 提交人=%s 项目审批负责人=%s\n",
+		short(info.InstanceCode), info.ProjectGroup, len(info.Items), info.ApplicantID, approverLog)
 
 	// 部门对照：config 字典 + 本地学到的 + 通讯录（有 contact:department.base:readonly 时）。
 	// 顺手把通讯录结果 learn 进本地，下次不依赖网络。
@@ -489,12 +504,21 @@ func parsePurchase(detail *feishu.InstanceDetail) (*purchaseInfo, error) {
 	}
 	for _, w := range ws {
 		switch {
+		// ★ 2026-10-13 新表单：原先的「项目组」+「项目名称」变成三个**多维表格关联**控件 ——
+		//   所属项目组 / 项目名称 / 项目审批负责人。
+		//   - 前两个名字里仍带「项目组」「项目名称」，按名字匹配新旧实例都能读到；
+		//   - 关联控件的值形态可能不是纯字符串（选项来自关联表），一律走 firstString 兜底；
+		//   - 「项目审批负责人」是 contact 控件（人员），先原样收下 ID，
+		//     写采购申请表前再解析成 open_id（见 resolveApproverOpenID）。
+		//   顺序：审批负责人的名字里也含「项目」，所以必须排在这两个之前判断。
+		case strings.Contains(w.Name, "审批负责人"):
+			info.ProjectApproverID = firstString(w.Value)
 		case strings.Contains(w.Name, "项目组"):
-			info.ProjectGroup = strVal(w.Value)
+			info.ProjectGroup = firstString(w.Value)
 		case strings.Contains(w.Name, "采购类别"):
-			info.Category = strVal(w.Value)
+			info.Category = firstString(w.Value)
 		case strings.Contains(w.Name, "项目名称"):
-			info.ProjectName = strVal(w.Value)
+			info.ProjectName = firstString(w.Value)
 		case w.Type == "fieldList":
 			info.Items = parseFieldList(w.Value)
 		case w.Type == "attachmentV2" && strings.Contains(w.Name, "商品图片"):
@@ -502,9 +526,30 @@ func parsePurchase(detail *feishu.InstanceDetail) (*purchaseInfo, error) {
 		}
 	}
 	if info.ProjectGroup == "" {
-		return nil, fmt.Errorf("采购 %s 没有读到「项目组」，无法定科目/部门", short(detail.InstanceCode))
+		return nil, fmt.Errorf("采购 %s 没有读到「所属项目组」，无法定科目/部门", short(detail.InstanceCode))
 	}
 	return info, nil
+}
+
+// resolveApproverOpenID 把「项目审批负责人」控件里的 ID 解析成 open_id。
+//
+// 为什么必须解析：采购申请表那一列是**人员**字段，写值要 open_id；
+// 而审批的 contact 控件实测给的是 user_id（如 "b5821ge6"），直接写会被拒/静默落空。
+// 解析不到就留空并告警 —— 空着比写一串没人认识的 ID 好。
+func resolveApproverOpenID(ctx context.Context, client *feishu.Client, info *purchaseInfo) {
+	if info == nil || info.ProjectApproverID == "" {
+		return
+	}
+	ident, err := client.GetUserIdentity(ctx, info.ProjectApproverID)
+	if err != nil {
+		fmt.Printf("  ⚠ 「项目审批负责人」%s 解析失败（%v）→ 这一列留空\n", info.ProjectApproverID, err)
+		return
+	}
+	info.ApproverOpenID = ident.OpenID
+	info.ProjectApproverName = ident.Name
+	if ident.OpenID == "" {
+		fmt.Printf("  ⚠ 「项目审批负责人」%s 拿到的人没有 open_id → 这一列留空\n", info.ProjectApproverID)
+	}
 }
 
 // parseFieldList 把「费用明细」解析成一行行明细。
@@ -521,14 +566,18 @@ func parseFieldList(raw json.RawMessage) []purchaseItem {
 	for _, row := range rows {
 		var it purchaseItem
 		for _, sub := range row {
-			switch sub.Name {
-			case "名称":
-				it.Name = strVal(sub.Value)
-			case "规格":
-				it.Spec = strVal(sub.Value)
-			case "金额":
+			// ★ 2026-10-13：表单把子控件改名成「名称（标注数量，如：轴承*3）」「金额（总价）」，
+			//   所以这里**不能再用全等匹配**（旧实例仍是「名称」「金额」）——
+			//   用"包含"两边都认；注意「名称（标注数量…）」里含「数量」二字，
+			//   所以「数量」只认全等，绝不能用 Contains。
+			switch {
+			case strings.Contains(sub.Name, "名称"):
+				it.Name = firstString(sub.Value)
+			case strings.Contains(sub.Name, "规格"):
+				it.Spec = firstString(sub.Value)
+			case strings.Contains(sub.Name, "金额"):
 				it.Amount = floatVal(sub.Value)
-			case "数量":
+			case sub.Name == "数量":
 				it.Qty = floatVal(sub.Value)
 			}
 		}
@@ -606,7 +655,8 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	}
 	set("project_name", info.ProjectName)
 	set("category", info.Category)
-	// 项目组（2026-09-29 用户要求）：参考表/镜像表没有这一列，是采购申请表独有的补充列。
+	// 所属项目组（2026-09-29 用户要求同步这一列；2026-10-13 采购审批把它改名成
+	// 「所属项目组」并在采购申请表里同步改名）：参考表/镜像表没有这一列，是本表独有的补充列。
 	set("group", info.ProjectGroup)
 	set("source_id", info.InstanceCode) // 对账/幂等键：采购实例 code
 	set("apply_status", statusWord(info.Status))
@@ -626,6 +676,12 @@ func buildRequestFields(cfg *config.Config, info *purchaseInfo, it purchaseItem,
 	if info.ApplicantOID != "" {
 		// 人员字段：默认 user_id_type=open_id
 		f[F("applicant")] = []map[string]any{{"id": info.ApplicantOID}}
+	}
+	// ★ 2026-10-13：「项目审批负责人」是采购审批新表单里的第三个关联控件（contact 人员），
+	//   采购申请表同步新增了同名列（人员 type=11）。同样只能写 open_id；
+	//   解析失败（或老实例没有这个控件）时留空，绝不写原始 user_id。
+	if info.ApproverOpenID != "" {
+		f[F("approver")] = []map[string]any{{"id": info.ApproverOpenID}}
 	}
 	set("detail_name", it.Name)
 	if it.Amount != 0 {
@@ -823,6 +879,8 @@ func ResyncPurchaseRequest(ctx context.Context, cfg *config.Config, instanceCode
 	if err != nil {
 		return err
 	}
+	// 补正历史行时也要把「项目审批负责人」解析成 open_id（新表单的单才有值）。
+	resolveApproverOpenID(ctx, client, info)
 	_, deptByID := loadDepts(ctx, client, db, cfg)
 	if info.ApplicantDept == "" && detail.DepartmentID != "" {
 		info.ApplicantDept = deptByID[detail.DepartmentID]

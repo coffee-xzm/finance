@@ -61,13 +61,16 @@ var (
 	RealApprovalStatus = []string{
 		"审批中", "已通过", "已拒绝", "已取消", "已撤回", "已终止", "已删除",
 	}
-	// RealProjectGroups 是「27 流动资金采购审批」表单里「项目组」的选项
-	// （与 dict.go 的 Options[RolePurchase]["项目组"] 一致）。
-	// 供「27采购申请表」的「项目组」列使用 —— 采购归属的项目组，
+	// RealProjectGroups 是「27 流动资金采购审批」表单里「所属项目组」的选项
+	// （与 dict.go 的 Options[RolePurchase]["所属项目组"] 一致；2026-10-13 前叫「项目组」）。
+	// 供「27采购申请表」的「所属项目组」列使用 —— 采购归属的项目组，
 	// 与收支表的「🔗 项目组」同源。
+	// ★ 2026-10-13 起这个控件是**多维表格关联**（选项来自关联表），
+	//   所以列表以**线上关联表的实际取值**为准，这里只是建表用的默认选项；
+	//   表里已有的选项（如「宣管组」）不会被覆盖。
 	RealProjectGroups = []string{
 		"重装组", "步兵组", "哨兵组", "无人机组", "飞镖组",
-		"雷达组", "硬件组", "机械组", "电控组", "视觉组",
+		"雷达组", "硬件组", "机械组", "电控组", "视觉组", "宣管组",
 	}
 )
 
@@ -210,7 +213,8 @@ func Slots() []string { return slots }
 // ★ 2026-09-19 用户从表里删掉了 4 列，这里**同步删除**，否则
 // `purchase-request-init` 会把它们重建回来：
 // 当前处理人 / 审批节点 / 费用明细_规格 / 费用明细_金额-币种。
-// 现为 17 个字段（16 个对齐线上 + 2026-09-29 新增的「项目组」）。
+// 现为 18 个字段（16 个对齐线上 + 2026-09-29 新增的「项目组」
+// + 2026-10-13 新增的「项目审批负责人」；同日「项目组」随采购审批控件改名成「所属项目组」）。
 func PurchaseRequestTable() Table {
 	f := []Field{
 		{Name: "项目名称", Type: TypeText, SourceOfTruth: "form"},
@@ -226,10 +230,15 @@ func PurchaseRequestTable() Table {
 		{Name: "发起人部门", Type: TypeText, SourceOfTruth: "feishu"},
 		{Name: "采购类别", Type: TypeSingleSelect,
 			Options: []string{"机械成品件", "机械加工件", "电控物资", "其他"}, SourceOfTruth: "form"},
-		// 「项目组」是采购审批表单里的归属（2026-09-29 用户要求同步进本表）。
+		// 「所属项目组」是采购审批表单里的归属（2026-09-29 用户要求同步进本表；
+		// 2026-10-13 审批控件从「项目组」改名成「所属项目组」（并改成多维表格关联），
+		// 本表这一列同步改名 —— 线上已改，这里只是契约对齐）。
 		// 参考表 tbllUFPS… 里没有这一列，所以这是**本表独有**的补充列。
-		{Name: "项目组", Type: TypeSingleSelect,
+		{Name: "所属项目组", Type: TypeSingleSelect,
 			Options: RealProjectGroups, SourceOfTruth: "form"},
+		// ★ 2026-10-13 新增：采购审批新表单第三个关联控件「项目审批负责人」（contact 人员）。
+		//   写 open_id（审批给的 user_id 会先解析），解析不到留空。
+		{Name: "项目审批负责人", Type: TypeUser, SourceOfTruth: "form"},
 		{Name: "费用明细_名称", Type: TypeText, SourceOfTruth: "form"},
 		{Name: "费用明细_金额", Type: TypeNumber, Formatter: "0.00", SourceOfTruth: "form"},
 		// ★ 2026-10-12 用户把「数量」从采购审批表单里删了 → 契约里也去掉（不再登记、不再重建）。

@@ -1204,6 +1204,17 @@ func buildMeta(cfg *config.Config, code string, detail *feishu.InstanceDetail, w
 // 这里全都认；取不到 name 就退回收 ID —— **调用方负责把 ID 换成姓名**，
 // 换不到时应当留空，不要把 ID 写进给人看的列。
 func personValue(raw json.RawMessage) string {
+	return firstString(raw)
+}
+
+// firstString 从一个控件值里取出"那一个字符串"。
+//
+// 为什么单列一个函数：审批控件的值形态随控件类型变化 —— radioV2 / input 给纯文本，
+// contact 给用户 ID，**多维表格关联**控件（2026-10-13 采购审批新表单）的值可能包成
+// 对象或数组。只认 strVal 一种形态会静默读空。
+// 认的形态：纯字符串、数字、富文本片段数组（text）、对象数组里的 name/text、
+// 对象数组里的 open_id/id/user_id、纯字符串数组的第一项。
+func firstString(raw json.RawMessage) string {
 	if s := jsonRawToString(raw); s != "" {
 		return s
 	}

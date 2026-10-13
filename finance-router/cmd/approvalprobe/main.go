@@ -42,8 +42,10 @@ func main() {
 	create := flag.Bool("create", false, "★写：创建一个 27发票收集 测试实例")
 	createPurchase := flag.Bool("create-purchase", false,
 		"★写：创建一个「采购审批」测试实例（2 条费用明细，走完整采购→流水登记链路）")
-	purchaseGroup := flag.String("purchase-group", "视觉组", "-create-purchase 的项目组")
-	purchaseAmounts := flag.String("purchase-amounts", "12.5,7", "-create-purchase 的各条明细单价（逗号分隔）")
+	purchaseGroup := flag.String("purchase-group", "视觉组", "-create-purchase 的所属项目组")
+	purchaseAmounts := flag.String("purchase-amounts", "12.5,7", "-create-purchase 的各条明细金额（逗号分隔，表单里金额已是总价）")
+	purchaseProject := flag.String("purchase-project", "流水登记流程测试", "-create-purchase 的「项目名称」")
+	purchaseApprover := flag.String("purchase-approver", "", "-create-purchase 的「项目审批负责人」user_id（默认用提交人自己）")
 	createReg := flag.Bool("create-register", false,
 		"★写：创建一张「27-流水登记」测试实例（用于联调 notify→覆盖流水→开票 全链路）")
 	regKind := flag.String("reg-kind", "支出", "-create-register 的类型：转入/支出")
@@ -124,7 +126,14 @@ func main() {
 		runCreate(ctx, c, *code, *user, *prefillDept, *prefillDeptID, *uuid)
 		return
 	case *createPurchase:
-		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *uuid)
+		approver := *purchaseApprover
+		if approver == "" {
+			approver = *user
+			if approver == "" {
+				approver = cfg.Feishu.AdminUserID
+			}
+		}
+		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *purchaseProject, approver, *uuid)
 		return
 	case *createReg:
 		u := *regUser
@@ -219,7 +228,7 @@ func runCreate(ctx context.Context, c *feishu.Client, code, user, deptName, dept
 // 只能是"一条采购审批通过"。用测试审批表单（`采购审批 - 27Test`）建单即为此用途。
 // ★ 会真的写飞书：建实例 + （可再 -approve）同意，并触发下游流水登记/开票。
 func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client,
-	user, group, amounts, uuid string) {
+	user, group, amounts, project, approver, uuid string) {
 
 	appr, ok := cfg.ApprovalByRole(config.RolePurchase)
 	if !ok || appr.Code == "" {
@@ -241,14 +250,20 @@ func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client
 			{"id": amtID, "type": "amount", "value": a, "currency": "CNY"},
 		})
 	}
+	// ★ 2026-10-13 用户换了采购表单：「所属项目组」「项目名称」变成**多维表格关联**控件
+	//   （type 仍是 radioV2，但选项来自关联表，直接传单元格文本），
+	//   并新增必填的「项目审批负责人」（contact 人员，值形态是 []string{user_id}）。
 	form := []map[string]any{
 		{"id": cfg.Control(config.RolePurchase, "group"), "type": "radioV2",
-			"value": cfg.OptionValue(config.RolePurchase, "项目组", group)},
+			"value": cfg.OptionValue(config.RolePurchase, "所属项目组", group)},
 		{"id": cfg.Control(config.RolePurchase, "category"), "type": "radioV2",
 			"value": cfg.OptionValue(config.RolePurchase, "采购类别", "其他")},
-		{"id": cfg.Control(config.RolePurchase, "project_name"), "type": "input",
-			"value": "流水登记流程测试"},
+		{"id": cfg.Control(config.RolePurchase, "project_name"), "type": "radioV2",
+			"value": cfg.OptionValue(config.RolePurchase, "项目名称", project)},
 		{"id": cfg.Control(config.RolePurchase, "detail"), "type": "fieldList", "value": rows},
+	}
+	if id := cfg.Control(config.RolePurchase, "approver"); id != "" && approver != "" {
+		form = append(form, map[string]any{"id": id, "type": "contact", "value": []string{approver}})
 	}
 	newCode, err := c.CreateInstance(ctx, feishu.CreateInstanceRequest{
 		ApprovalCode: appr.Code, UserID: user, Form: form, UUID: uuid, AllowResubmit: true,
@@ -256,8 +271,8 @@ func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client
 	if err != nil {
 		die(err)
 	}
-	fmt.Printf("✓ 已创建采购审批测试实例 %s（提交人=%s，项目组=%s，%d 条明细）\n",
-		newCode, user, group, len(amts))
+	fmt.Printf("✓ 已创建采购审批测试实例 %s（提交人=%s，所属项目组=%s，项目审批负责人=%s，%d 条明细）\n",
+		newCode, user, group, approver, len(amts))
 	fmt.Printf("  下一步：go run ./cmd/approvalprobe -approve %s\n", newCode)
 }
 

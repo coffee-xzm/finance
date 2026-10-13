@@ -1399,8 +1399,32 @@ func (c *Client) GetDepartment(ctx context.Context, departmentID string) (*DeptI
 // 需要权限 contact:user.base:readonly；拿不到时返回错误，
 // 调用方应当**不要**把 ID 当名字写下去。
 func (c *Client) GetUserName(ctx context.Context, userID string) (string, error) {
+	ident, err := c.GetUserIdentity(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if ident.Name == "" {
+		return "", fmt.Errorf("用户 %s 的响应里没有 name（缺 contact:user.base:readonly？）", userID)
+	}
+	return ident.Name, nil
+}
+
+// UserIdentity 是一个用户的身份三件套 —— 审批 contact 控件给的 ID 可能是其中任意一种。
+type UserIdentity struct {
+	OpenID string
+	UserID string
+	Name   string
+}
+
+// GetUserIdentity 按实际 ID 类型查用户，一次拿到 open_id / user_id / 姓名。
+//
+// 为什么需要（2026-10-13）：采购审批新表单的「项目审批负责人」是 contact 控件，
+// 给的是 user_id（如 "b5821ge6"）；而多维表格的**人员**字段只认 open_id，
+// 直接写 user_id 会被拒/静默落空 —— 写表前必须换一次。
+// 需要权限 contact:user.base:readonly（只查 ID 不需要，但拿姓名需要）。
+func (c *Client) GetUserIdentity(ctx context.Context, userID string) (UserIdentity, error) {
 	if userID == "" {
-		return "", fmt.Errorf("用户 ID 为空")
+		return UserIdentity{}, fmt.Errorf("用户 ID 为空")
 	}
 	// ★ 必须按**实际的 ID 类型**去查：审批 contact 控件实测给的是 user_id
 	//   （如 "u7x2k9qz"），不是 open_id。类型传错接口直接报 not found，
@@ -1416,27 +1440,47 @@ func (c *Client) GetUserName(ctx context.Context, userID string) (string, error)
 	q.Set("user_id_type", idType)
 	data, err := c.get(ctx, "/contact/v3/users/"+url.PathEscape(userID), q)
 	if err != nil {
-		return "", err
+		return UserIdentity{}, err
 	}
-	// 响应形态：data.user.name（外面可能还包一层）
+	// 响应形态：data.user.{name,open_id,user_id}（外面可能还包一层）
 	var wrapper struct {
 		User struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			OpenID string `json:"open_id"`
+			UserID string `json:"user_id"`
 		} `json:"user"`
 		Data struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			OpenID string `json:"open_id"`
+			UserID string `json:"user_id"`
 		} `json:"data"`
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		OpenID string `json:"open_id"`
+		UserID string `json:"user_id"`
 	}
 	if err := json.Unmarshal(data, &wrapper); err != nil {
-		return "", fmt.Errorf("解析用户 %s: %w", userID, err)
+		return UserIdentity{}, fmt.Errorf("解析用户 %s: %w", userID, err)
 	}
-	for _, n := range []string{wrapper.User.Name, wrapper.Data.Name, wrapper.Name} {
-		if n != "" {
-			return n, nil
+	out := UserIdentity{
+		Name:   firstNonEmpty(wrapper.User.Name, wrapper.Data.Name, wrapper.Name),
+		OpenID: firstNonEmpty(wrapper.User.OpenID, wrapper.Data.OpenID, wrapper.OpenID),
+		UserID: firstNonEmpty(wrapper.User.UserID, wrapper.Data.UserID, wrapper.UserID),
+	}
+	// 查的就是 open_id 时，响应里没给 open_id 也能直接用入参。
+	if out.OpenID == "" && idType == "open_id" {
+		out.OpenID = userID
+	}
+	return out, nil
+}
+
+// firstNonEmpty 返回第一个非空字符串。
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
 		}
 	}
-	return "", fmt.Errorf("用户 %s 的响应里没有 name（缺 contact:user.base:readonly？）", userID)
+	return ""
 }
 
 // GetDepartmentName 是 GetDepartment 的便捷包装，只取名称。

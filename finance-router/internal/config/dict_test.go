@@ -198,15 +198,18 @@ func TestLoadKeepsPurchaseToInvoiceDefaults(t *testing.T) {
 	}
 }
 
-// TestPurchaseGroupOptionsComplete 项目组选项必须与线上表单**逐项对得上**：
+// TestPurchaseGroupOptionsComplete 所属项目组选项必须与线上表单**逐项对得上**：
 // 2026-09-21 实测漏了技术组四项，建实例直接报
 // 1390001「控件的值不存在单选框的选项中，请检查你的输入」。
+//
+// ★ 2026-10-13：控件从「项目组」改名「所属项目组」，并改成**多维表格关联**
+// （选项来自关联表）—— 建单时传的是单元格文本，字典里映射成文本本身。
 func TestPurchaseGroupOptionsComplete(t *testing.T) {
 	c := &Config{Dict: DefaultDict()}
 	for _, g := range []string{"重装组", "步兵组", "哨兵组", "无人机组", "飞镖组", "雷达组",
-		"硬件组", "机械组", "电控组", "视觉组"} {
-		if c.OptionValue(RolePurchase, "项目组", g) == "" {
-			t.Errorf("项目组选项缺 %s（会让创建采购实例失败）", g)
+		"硬件组", "机械组", "电控组", "视觉组", "宣管组"} {
+		if c.OptionValue(RolePurchase, "所属项目组", g) == "" {
+			t.Errorf("所属项目组选项缺 %s（会让创建采购实例失败）", g)
 		}
 	}
 }

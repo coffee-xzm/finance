@@ -668,6 +668,14 @@ func (s *service) warnPurchaseRequestColumns(ctx context.Context) {
 			"     ↳ 在飞书里把该列改成「附件」，或把 config.yml 的 fields.purchase.image 指向一个附件列\n",
 			img, f.UIType, f.Type)
 	}
+	// 「项目审批负责人」必须是人员（type 11）：我们写的是 open_id，写进文本列会
+	// 变成一串 ou_… 乱码（2026-10-13 随采购审批新表单新增这一列）。
+	if name := s.cfg.Field("purchase", "approver"); name != "" {
+		if f, ok := live[name]; ok && f.Type != 11 {
+			fmt.Printf("  ⚠ 采购申请表的「%s」列是 %s（type=%d），不是人员 —— 项目审批负责人写进去会是 ID 乱码。\n"+
+				"     ↳ 在飞书里把该列改成「人员」\n", name, f.UIType, f.Type)
+		}
+	}
 }
 
 // backupLoop 启动时备份一次，此后每 backupEvery 一次。
