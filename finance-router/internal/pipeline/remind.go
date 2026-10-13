@@ -40,6 +40,14 @@ type RemindOptions struct {
 	// OnlyInvoices / OnlyLedger 只跑其中一半（调试与分步上线用）。
 	OnlyInvoices bool
 	OnlyLedger   bool
+	// ToUserID 非空时，把**发票待提交提醒**改发给这个 user_id（而不是该单的提交人），
+	// 并且**不写提醒留痕** —— 真实提醒的节律（同一单 7 天一次）不受影响。
+	//
+	// 用途：本机自测"这条通知长什么样"（用户 2026-10-13 要求）。
+	// ★ 自测务必配 LimitPerKind=1，否则会把所有候选都发到自己这里。
+	ToUserID string
+	// LimitPerKind > 0 时，发票提醒最多发这么多条（防自测刷屏）。0 = 不限。
+	LimitPerKind int
 	// Now 便于测试注入时间；零值 = time.Now()。
 	Now time.Time
 }
@@ -175,6 +183,7 @@ func remindInvoices(ctx context.Context, cfg *config.Config, c *feishu.Client, d
 	}
 	sort.Slice(waiting, func(i, j int) bool { return waiting[i].StartMS < waiting[j].StartMS })
 
+	attempts := 0
 	for _, w := range waiting {
 		due := opts.Force || now.Sub(time.UnixMilli(w.StartMS)) >= minAge
 		if !due {
@@ -192,24 +201,50 @@ func remindInvoices(ctx context.Context, cfg *config.Config, c *feishu.Client, d
 		}
 		res.InvoiceCandidates++
 		text := invoiceRemindText(w)
-		fmt.Printf("  → 提醒 %s：%s（缺 %s）\n", w.Submitter, w.Serial, strings.Join(w.Missing, "/"))
+		to := remindRecipient(opts, w.Submitter)
+		if opts.ToUserID != "" {
+			fmt.Printf("  → [自测] 发给 %s（原文收件人 %s）：%s（缺 %s）\n",
+				to, w.Submitter, w.Serial, strings.Join(w.Missing, "/"))
+		} else {
+			fmt.Printf("  → 提醒 %s：%s（缺 %s）\n", to, w.Serial, strings.Join(w.Missing, "/"))
+		}
 		if opts.DryRun {
 			fmt.Printf("     正文：%s\n", strings.ReplaceAll(text, "\n", " / "))
 			continue
 		}
-		if err := sendWithAdminFallback(ctx, cfg, c, w.Submitter, text,
+		attempts++
+		if err := sendWithAdminFallback(ctx, cfg, c, to, text,
 			fmt.Sprintf("发票收集单 %s（%s）还缺 %s，请提醒他补齐后提交：\n%s",
 				w.Serial, short(w.Code), strings.Join(w.Missing, "/"), w.Applink)); err != nil {
 			res.Failed++
-			continue
+		} else {
+			res.InvoiceSent++
+			// ★ 自测（-to）**不写留痕**：否则这单在真实周期里会被当成"已提醒过"而跳过，
+			//   等于自测把真正的提醒吃掉了。
+			if opts.ToUserID == "" {
+				_ = db.RecordReminder(ctx, store.Reminder{
+					Kind: store.ReminderInvoiceWaiting, Target: w.Code,
+					Subject: w.Serial, Detail: "缺 " + strings.Join(w.Missing, "/"),
+				})
+			}
 		}
-		res.InvoiceSent++
-		_ = db.RecordReminder(ctx, store.Reminder{
-			Kind: store.ReminderInvoiceWaiting, Target: w.Code,
-			Subject: w.Serial, Detail: "缺 " + strings.Join(w.Missing, "/"),
-		})
+		if opts.LimitPerKind > 0 && attempts >= opts.LimitPerKind {
+			fmt.Printf("  · 已发/试发 %d 条（-limit %d），到此为止\n", attempts, opts.LimitPerKind)
+			break
+		}
 	}
 	return nil
+}
+
+// remindRecipient 决定这条发票提醒发给谁。
+//
+// 默认发给**该单的提交人**（该催谁就催谁）；带 ToUserID 时一律改发给指定的人，
+// 只用于自测"通知长什么样"（不写留痕，见 RemindOptions.ToUserID）。
+func remindRecipient(opts RemindOptions, submitter string) string {
+	if opts.ToUserID != "" {
+		return opts.ToUserID
+	}
+	return submitter
 }
 
 // pendingSubmitter 判断这张单是不是"等提交"，并给出该提交的人与实例发起时间。

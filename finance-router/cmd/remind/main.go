@@ -10,6 +10,11 @@
 //	go run ./cmd/remind -force          # 忽略"7 天内已提醒过/不足 7 天"
 //	go run ./cmd/remind -only invoices  # 只跑发票那一半（ledger / all）
 //
+// 测试用（只给自己发一条，看通知长什么样）：
+//
+//	go run ./cmd/remind -only invoices -force -to <你的 user_id> -dry-run=false
+//	# -to 会自动把 limit 设成 1，并且**不写提醒留痕** —— 真实周期不受影响
+//
 // 在机器人上跑（读生产本地库）：
 //
 //	cd /home/wdr/finance/finance-router && ./bin/serve -task remind -task-dry   # 先看
@@ -32,13 +37,24 @@ func main() {
 		dryRun  = flag.Bool("dry-run", true, "只打印计划（默认 true；要真发请 -dry-run=false）")
 		force   = flag.Bool("force", false, "忽略提醒间隔与最小挂单天数（人工补跑用）")
 		only    = flag.String("only", "all", "all | invoices | ledger")
+		to      = flag.String("to", "", "★测试用：把发票提醒改发给这个 user_id（默认发该单的提交人）；"+
+			"不写提醒留痕，真实周期不受影响")
+		limit = flag.Int("limit", 0, "每类提醒最多发几条（0=不限；-to 自测时默认 1，防刷屏）")
 	)
 	flag.Parse()
 
+	// ★ 测试用：改发给自己时，默认只发 1 条 —— 否则 20 个候选全会砸到自己私信里。
+	if *to != "" && *limit == 0 {
+		*limit = 1
+		fmt.Println("（-to 测试模式：默认只发 1 条，且不写提醒留痕；要更多请显式 -limit N）")
+	}
+
 	opts := pipeline.RemindOptions{
-		CfgPath: *cfgPath,
-		DryRun:  *dryRun,
-		Force:   *force,
+		CfgPath:      *cfgPath,
+		DryRun:       *dryRun,
+		Force:        *force,
+		ToUserID:     *to,
+		LimitPerKind: *limit,
 	}
 	switch *only {
 	case "all", "":

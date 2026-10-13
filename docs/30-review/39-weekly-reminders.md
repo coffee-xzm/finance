@@ -59,7 +59,15 @@ cd /home/wdr/finance/finance-router
 go run ./cmd/remind -dry-run           # 默认 dry-run
 go run ./cmd/remind -dry-run=false
 go run ./cmd/remind -only ledger       # all | invoices | ledger
+
+# 测试用：只给自己发一条，看通知长什么样（2026-10-13 加）
+go run ./cmd/remind -only invoices -force -to <你的 user_id> -dry-run=false
+#   -to 会自动把 -limit 设成 1；改收件人的同时**不写提醒留痕**，
+#   所以真实周期（同一单 7 天一次）不会被这次自测吃掉。
 ```
+
+> ⚠ `-to` 是**测试开关**：只改收件人，不改正文与判据。不带 `-to` 时永远发给该单的提交人。
+> 2026-10-13 实测：候选 20 个，`-to` + `-limit 1` 只发出去 1 条（`发票候选 1 → 发了 1`）。
 
 配置（`config.yml`，租户数据不进仓库）：
 

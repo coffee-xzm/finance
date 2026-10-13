@@ -234,3 +234,14 @@ func TestInvoiceRemindText(t *testing.T) {
 		t.Error("不缺付款记录时不该解释付款记录")
 	}
 }
+
+// TestRemindRecipient 锁住"测试模式只改收件人、不改别的东西"：
+// 不给 -to 时必须发给该单的提交人（该催谁就催谁）；给了 -to 一律改发给那个人。
+func TestRemindRecipient(t *testing.T) {
+	if got := remindRecipient(RemindOptions{}, "u_submitter"); got != "u_submitter" {
+		t.Errorf("默认收件人 = %q，应为该单提交人", got)
+	}
+	if got := remindRecipient(RemindOptions{ToUserID: "u_me"}, "u_submitter"); got != "u_me" {
+		t.Errorf("-to 时收件人 = %q，应为指定的人", got)
+	}
+}
