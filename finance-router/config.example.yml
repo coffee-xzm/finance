@@ -277,6 +277,20 @@ remind:
   ledger_recipient_user_id: ""
   max_rows_per_message: 30      # 单条汇总最多列几行
 
+# ── 采购通过后私信提交人：该「所属项目组」的可用余额（用户 2026-10-13）──
+# 余额维护在**另一张多维表格**里（人工维护，一行一个项目组；我们只读、从不写）：
+#   「🔗 项目组」（单选，与采购的「所属项目组」同名）  「可用余额」（公式）
+# 采购审批通过、流水与采购申请表写完之后发一条私信给**提交人**；
+# 读不到表 / 表里没有这个组 / 私信失败 —— 全部只告警，**不影响采购链路**。
+# 同一个采购实例只发一次（留痕在本地库 reminder_log）。
+# 不配 app_token/table = 这个功能关闭。
+purchase_balance:
+  enabled: true
+  app_token: ""                 # 形如 XXXXXXXX（多维表格 URL 里 /base/ 后面那段）
+  table: ""                     # 形如 tblXXXX（URL 里 table= 后面那段）
+  group_field: "🔗 项目组"        # 列名覆盖（默认即此）
+  balance_field: "可用余额"       # 列名覆盖（默认即此）
+
 # 采购 → 发票收集 的落地方式：创建后退回 START，由发起人补充后重提
 purchase_to_invoice:
   draft_mode: rollback_to_start

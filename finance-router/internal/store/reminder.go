@@ -11,6 +11,9 @@ const (
 	ReminderInvoiceWaiting = "invoice_waiting"
 	// ReminderLedgerGap：收支表有行缺字段（且这一行不是服务写的）。
 	ReminderLedgerGap = "ledger_gap"
+	// ReminderPurchaseBalance：采购通过后把所属项目组的可用余额私信给提交人。
+	// ★ 它同时是**幂等锚点**：同一个采购实例只发一次（事件重放不重复发）。
+	ReminderPurchaseBalance = "purchase_balance"
 )
 
 // Reminder 是一条提醒留痕。

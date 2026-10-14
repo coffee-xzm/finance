@@ -32,6 +32,9 @@ type Config struct {
 	FlowRegister FlowRegister `yaml:"flow_register"`
 	// Remind 是"每 N 天提醒一次"的租户参数（2026-10-05 用户要求）。
 	Remind Remind `yaml:"remind"`
+	// PurchaseBalance 是"采购通过后，把所属项目组的可用余额私信给提交人"的租户参数
+	// （2026-10-13 用户要求）。
+	PurchaseBalance PurchaseBalance `yaml:"purchase_balance"`
 	// Dict 是静态配置字典（字段名/控件 id/选项/rules…）。用 inline 展开到顶层，
 	// 于是 config.yml 里可以直接写 approvals: / fields: / options: / rules: 等。
 	// 见 dict.go。
@@ -103,6 +106,52 @@ func (c *Config) RemindLookback() time.Duration {
 		d = 90
 	}
 	return time.Duration(d) * 24 * time.Hour
+}
+
+// PurchaseBalance 是"采购审批通过后，把该采购「所属项目组」的可用余额私信给提交人"的配置。
+//
+// 余额维护在**另一张多维表格**（人工维护的「项目组可用余额」，一行一个项目组）。
+// 我们只读它，从不写：
+//
+//	🔗 项目组（单选）→ 与该采购的「所属项目组」同名匹配
+//	可用余额（公式）  → 私信里报给提交人的数
+//
+// 纪律：app_token / table 是**租户数据**，只放 config.yml（仓库公开）；
+// 这张表读不到、或没有这个项目组，都只告警、**绝不影响采购链路**。
+type PurchaseBalance struct {
+	// Enabled 显式关闭这个功能（默认开；但没配 app_token/table 时自动关）。
+	Enabled *bool `yaml:"enabled"`
+	// AppToken / Table 是「项目组可用余额」表。
+	AppToken string `yaml:"app_token"`
+	Table    string `yaml:"table"`
+	// GroupField / BalanceField 是列名覆盖（默认「🔗 项目组」/「可用余额」）。
+	GroupField   string `yaml:"group_field"`
+	BalanceField string `yaml:"balance_field"`
+}
+
+// PurchaseBalanceOn 判断这个功能开不开：显式关掉、或没配表 → 关（静默跳过）。
+func (c *Config) PurchaseBalanceOn() bool {
+	if c.PurchaseBalance.Enabled != nil && !*c.PurchaseBalance.Enabled {
+		return false
+	}
+	return strings.TrimSpace(c.PurchaseBalance.AppToken) != "" &&
+		strings.TrimSpace(c.PurchaseBalance.Table) != ""
+}
+
+// PurchaseBalanceGroupField 返回"项目组"列名（默认「🔗 项目组」）。
+func (c *Config) PurchaseBalanceGroupField() string {
+	if s := strings.TrimSpace(c.PurchaseBalance.GroupField); s != "" {
+		return s
+	}
+	return "🔗 项目组"
+}
+
+// PurchaseBalanceField 返回"可用余额"列名（默认「可用余额」）。
+func (c *Config) PurchaseBalanceField() string {
+	if s := strings.TrimSpace(c.PurchaseBalance.BalanceField); s != "" {
+		return s
+	}
+	return "可用余额"
 }
 
 // FlowRegister 是「27-流水登记」的租户参数。
