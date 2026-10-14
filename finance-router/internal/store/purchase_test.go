@@ -67,3 +67,50 @@ func TestPurchaseSyncRoundTrip(t *testing.T) {
 		t.Errorf("upsert 未覆盖: %+v", got3)
 	}
 }
+
+// ★ 回归：发票单被撤回/拒绝后，采购那侧的"已开过票"锚点必须能清掉。
+//
+// 不清的后果（实测）：purchase_sync.invoice_instance_code 一直留着，
+// 流水登记全部完成后 maybeCreateInvoiceForPurchase 只会说"发票单已代建过，跳过"，
+// 这张采购再也开不出票。
+func TestClearInvoiceLink(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	if err := db.UpsertPurchase(ctx, PurchaseSync{
+		PurchaseInstanceCode: "P-1", PurchaseStatus: "APPROVED",
+		LedgerRecordIDs: []string{"L1", "L2"}, InvoiceInstanceCode: "INV-1",
+		DraftState: "awaiting_applicant",
+	}); err != nil {
+		t.Fatalf("写采购留痕失败: %v", err)
+	}
+	if p, ok, _ := db.PurchaseByInvoice(ctx, "INV-1"); !ok || p.PurchaseInstanceCode != "P-1" {
+		t.Fatalf("反查失败: %+v ok=%v", p, ok)
+	}
+
+	n, err := db.ClearInvoiceLink(ctx, "INV-1")
+	if err != nil {
+		t.Fatalf("清关联失败: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("应清掉 1 行，实际 %d", n)
+	}
+	if _, ok, _ := db.PurchaseByInvoice(ctx, "INV-1"); ok {
+		t.Error("清完还反查得到该发票单")
+	}
+	p, ok, err := db.GetPurchase(ctx, "P-1")
+	if err != nil || !ok {
+		t.Fatalf("采购记录不该被删: %v ok=%v", err, ok)
+	}
+	if p.InvoiceInstanceCode != "" {
+		t.Errorf("发票单关联应清空，实际 %q", p.InvoiceInstanceCode)
+	}
+	if len(p.LedgerRecordIDs) != 2 {
+		t.Errorf("其它字段不该被改：%v", p.LedgerRecordIDs)
+	}
+
+	// 幂等：再清一次不该报错、也不该影响别的行
+	if n, err := db.ClearInvoiceLink(ctx, "INV-1"); err != nil || n != 0 {
+		t.Errorf("重复清除应为 0 行且无错，得到 %d/%v", n, err)
+	}
+}

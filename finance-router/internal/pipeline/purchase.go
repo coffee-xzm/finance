@@ -407,6 +407,13 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 			})
 			return fmt.Errorf("流水登记单有 %d 项没成功（%s）: %s", len(all), state, strings.Join(all, "; "))
 		}
+		// ★ 登记单都建好了：如果**登记已经全部完成**（例如本地发票单被撤回、
+		//   关联被清掉之后有人重跑这张采购），这里顺手把发票单开出来。
+		//   判据在 maybeCreateInvoiceForPurchase 里（全部登记 applied），
+		//   刚建完登记单时它只会打印「还有 N/N 行流水没登记 → 暂不开票」，是幂等的。
+		if err := maybeCreateInvoiceForPurchase(ctx, cfg, client, db, info.InstanceCode); err != nil {
+			fmt.Printf("  ⚠ 检查「是否该开票」失败（不影响采购链路）: %v\n", err)
+		}
 	default:
 		if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); ok && inv.Code != "" {
 			prevInv := ""

@@ -827,6 +827,18 @@ func (s *service) process(ctx context.Context, j job) {
 		} else if n > 0 {
 			fmt.Printf("  ⊖ 已从「报销核对」删除 %d 行\n", n)
 		}
+		// ★ 如果作废的是**服务代建的发票单**：把采购那侧的关联也清掉。
+		//   否则 purchase_sync.invoice_instance_code 这个"已开过票"的锚点会一直留着，
+		//   等流水登记全部完成后 maybeCreateInvoiceForPurchase 只会说"已代建过，跳过" ——
+		//   这张采购就再也开不出票了（实测：发票单被撤回后正是如此）。
+		if p, ok, _ := s.db.PurchaseByInvoice(ctx, j.InstanceCode); ok && p != nil {
+			if n, err := s.db.ClearInvoiceLink(ctx, j.InstanceCode); err != nil {
+				fmt.Printf("  ⚠ 清采购 %s 的发票单关联失败: %v\n", short(p.PurchaseInstanceCode), err)
+			} else if n > 0 {
+				fmt.Printf("  ⊖ 已清掉采购 %s 与这张发票单的关联（登记全完成后会重新开票）\n",
+					short(p.PurchaseInstanceCode))
+			}
+		}
 		fmt.Printf("  ⊖ 实例 %s 状态为「%s」→ 已从本地库剔除（释放其占用的发票号码）\n",
 			short(j.InstanceCode), store.StateWord(j.Status))
 		return

@@ -182,3 +182,25 @@ func (d *DB) PurchaseByInvoice(ctx context.Context, invoiceInstanceCode string) 
 	}
 	return &p, true, nil
 }
+
+// ClearInvoiceLink 把某张发票单与采购的关联清掉（发票单被撤回/拒绝时）。
+//
+// 为什么需要：采购的发票单是服务代建的，`purchase_sync.invoice_instance_code`
+// 是"这张采购已经开过票"的幂等锚点。可这张单被发起人**撤回**（或缺件被拒）之后，
+// 锚点还留着 —— 于是采购的流水登记全部完成后，`maybeCreateInvoiceForPurchase`
+// 会一直说"发票单已代建过，跳过"，这张采购**再也开不出票**。
+//
+// 只清关联，不动别的字段；下次"登记全部完成"时会重新开一张（判据见
+// pipeline.allLedgerRowsRegistered：必须所有登记单都真的 applied）。
+func (d *DB) ClearInvoiceLink(ctx context.Context, invoiceInstanceCode string) (int64, error) {
+	if invoiceInstanceCode == "" {
+		return 0, nil
+	}
+	res, err := d.sql.ExecContext(ctx, `
+		UPDATE purchase_sync SET invoice_instance_code = '', updated_at = ?
+		 WHERE invoice_instance_code = ?`, time.Now().Format(time.RFC3339), invoiceInstanceCode)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

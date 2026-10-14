@@ -1087,34 +1087,75 @@ func sameMoney(a, b float64) bool {
 	return d < 0.011
 }
 
-// allLedgerRowsRegistered 判断"这笔采购的流水行是否都已经有登记单了"
-// （判据：流水行的「流水审批ID」非空 —— 覆盖时会写上去）。
+// allLedgerRowsRegistered 判断"这笔采购的流水行是否都**真的登记完**了"。
+//
+// ★ 2026-10-14 修一个实测出来的提前开票 bug：
+//
+//	旧判据是流水行的「流水审批ID」非空 —— 但那一列是**代建登记单的时候就写上去的**
+//	（见 createFlowRegisterDraft），登记人一张都没提交，也会被判成"全部已登记"。
+//	实测：采购 402453A8（3 条明细）刚代建出 3 张登记单，登记人只提交了第 3 张，
+//	就被判成「3/3 行流水已登记」并给提交人开了发票单。
+//
+// 现在的判据：本地库 `flow_register.state == applied` —— 只有 RunFlowRegister
+// 把登记数据**真的覆盖进流水行**之后才会置位。
+// 老单（没有 `flow_register` 留痕，例如流水登记功能上线前处理的）退回旧判据，
+// 否则它们永远开不出票。
 func allLedgerRowsRegistered(ctx context.Context, cfg *config.Config, c *feishu.Client,
-	appToken, tableID string, ledgerIDs []string) (bool, int, int, error) {
+	db *store.DB, purchaseCode, appToken, tableID string, ledgerIDs []string) (bool, int, int, error) {
 
 	if len(ledgerIDs) == 0 {
 		return false, 0, 0, nil
 	}
+	total := len(ledgerIDs)
+
+	// ① 优先看登记单留痕：每一张都得是 applied。
+	if db != nil && purchaseCode != "" {
+		if prev, ok, err := db.GetPurchase(ctx, purchaseCode); err == nil && ok {
+			codes := prev.FlowRegisterCodes
+			if len(codes) > 0 {
+				applied := 0
+				for _, code := range codes {
+					if code == "" {
+						continue
+					}
+					r, ok, err := db.GetFlowRegister(ctx, code)
+					if err != nil {
+						return false, applied, total, err
+					}
+					if ok && r.State == store.FlowRegisterApplied {
+						applied++
+					}
+				}
+				if len(codes) < total {
+					// 还有明细没建出登记单 → 肯定没登记完
+					return false, applied, total, nil
+				}
+				return applied == total, applied, total, nil
+			}
+		}
+	}
+
+	// ② 老单兜底：看流水行的「流水审批ID」非空（覆盖时会写上去）。
 	rows, err := listLedgerRows(ctx, cfg, c, appToken, tableID)
 	if err != nil {
-		return false, 0, 0, err
+		return false, 0, total, err
 	}
 	byID := map[string]ledgerRowView{}
 	for _, r := range rows {
 		byID[r.RecordID] = r
 	}
-	done, total := 0, 0
+	done, seen := 0, 0
 	for _, id := range ledgerIDs {
 		r, ok := byID[id]
 		if !ok {
 			continue // 行被人删了 → 不计入
 		}
-		total++
+		seen++
 		if strings.TrimSpace(r.FlowID) != "" && r.FlowID != "null" {
 			done++
 		}
 	}
-	return total > 0 && done == total, done, total, nil
+	return seen > 0 && done == seen, done, seen, nil
 }
 
 // uploadScreenshotsToBitable 把登记单的转账截图（临时直链）转存成多维表格附件。
@@ -1141,8 +1182,8 @@ func uploadScreenshotsToBitable(ctx context.Context, c *feishu.Client, appToken 
 // maybeCreateInvoiceForPurchase 在**该采购的流水行都登记过**之后，给采购提交人
 // 开「27发票收集」（预填 + 各登记单的付款截图），并私信通知。
 //
-// 判据：流水行的「流水审批ID」都非空（覆盖时写上去的）——notify 模式下没有
-// 本地登记单映射，只能以表格为准。为什么要等全部：发票单是按**整笔采购**开的
+// 判据：draft 模式看本地库 `flow_register.state == applied`（登记数据真的覆盖进流水行）；
+// 老单退回看流水行的「流水审批ID」。为什么要等全部：发票单是按**整笔采购**开的
 // （「名称」列是所有明细名），少一行就开票，金额/截图都会缺。
 func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, purchaseCode string) error {
@@ -1163,8 +1204,8 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 	if !hasFlow || ledgerTbl == "" {
 		return fmt.Errorf("配置缺少 flow base")
 	}
-	ready, done, total, err := allLedgerRowsRegistered(ctx, cfg, client,
-		flowBase.AppToken, ledgerTbl, prev.LedgerRecordIDs)
+	ready, done, total, err := allLedgerRowsRegistered(ctx, cfg, client, db,
+		purchaseCode, flowBase.AppToken, ledgerTbl, prev.LedgerRecordIDs)
 	if err != nil {
 		return err
 	}
