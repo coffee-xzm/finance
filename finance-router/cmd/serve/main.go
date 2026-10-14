@@ -737,6 +737,15 @@ func (s *service) process(ctx context.Context, j job) {
 	//   流水行 + 采购申请表行也要清掉（原来那句"非已通过 → 不处理"会让它们永远留着）。
 	//   只删我们写过的行（本地 purchase_sync 记着 record_id），不碰别人写的。
 	if j.Role == config.RolePurchase {
+		// ★ 2026-10-14 用户口径：**一个明细只能填一张商品图片**，多了直接退回。
+		//   时点必须在"提交后、审批人处理前"（PENDING、且还没被我们退过）——
+		//   一旦通过就退不回去了。
+		if strings.EqualFold(j.Status, "PENDING") {
+			if err := pipeline.BouncePurchaseMultiImages(ctx, s.cfg, j.InstanceCode); err != nil {
+				fmt.Printf("  ⚠ 采购 %s 明细图片检查失败（不拦截，交人工）: %v\n",
+					short(j.InstanceCode), err)
+			}
+		}
 		if !strings.EqualFold(j.Status, "APPROVED") {
 			if store.IsRejectedState(j.Status) {
 				if n, err := pipeline.PurgePurchase(ctx, s.cfg, j.InstanceCode); err != nil {

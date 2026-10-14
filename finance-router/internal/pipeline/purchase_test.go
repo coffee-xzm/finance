@@ -425,3 +425,88 @@ func TestParsePurchaseNewLinkedForm(t *testing.T) {
 			cfg.Field("purchase", "group"), cfg.Field("purchase", "approver"))
 	}
 }
+
+// TestParseFieldListPerItemImages 2026-10-14 用户口径：商品图片与明细绑定。
+//
+// 表单把「商品图片（只能填一张）」挪进了费用明细 → 每条明细各带自己的图，
+// 解析必须逐条挂到 purchaseItem.Images 上（否则图片会全部落到第一行）。
+func TestParseFieldListPerItemImages(t *testing.T) {
+	raw := []byte(`[
+	  [
+	    {"id":"a","name":"名称（标注数量，如：轴承*3）","type":"input","value":"轴承*3"},
+	    {"id":"b","name":"金额（总价）","type":"amount","value":24},
+	    {"id":"c","name":"商品图片（只能填一张）","type":"attachmentV2",
+	     "value":["https://x/1.png"]}
+	  ],
+	  [
+	    {"id":"a","name":"名称（标注数量，如：轴承*3）","type":"input","value":"运费"},
+	    {"id":"b","name":"金额（总价）","type":"amount","value":5},
+	    {"id":"c","name":"商品图片（只能填一张）","type":"attachmentV2",
+	     "value":["https://x/2a.png","https://x/2b.png"]}
+	  ]
+	]`)
+	items := parseFieldList(raw)
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	if len(items[0].Images) != 1 || items[0].Images[0] != "https://x/1.png" {
+		t.Errorf("第 1 条明细的图不对: %v", items[0].Images)
+	}
+	if len(items[1].Images) != 2 {
+		t.Errorf("第 2 条明细应解析出 2 张（违反规则的单要能被检查出来）: %v", items[1].Images)
+	}
+}
+
+// TestCheckItemImageOverflow 一条明细只能填一张：多了就列出来（服务据此退回）。
+func TestCheckItemImageOverflow(t *testing.T) {
+	info := &purchaseInfo{Items: []purchaseItem{
+		{Name: "轴承", Images: []string{"u1"}},
+		{Name: "运费", Images: []string{"u1", "u2"}},
+		{Name: "垫片"},
+	}}
+	over := CheckItemImageOverflow(info)
+	if len(over) != 1 {
+		t.Fatalf("只该有 1 条明细超标，得到 %d：%+v", len(over), over)
+	}
+	if over[0].Index != 2 || over[0].Count != 2 || over[0].Name != "运费" {
+		t.Errorf("超标明细定位不对: %+v", over[0])
+	}
+	// 合规的单不报
+	ok := &purchaseInfo{Items: []purchaseItem{{Name: "轴承", Images: []string{"u1"}}}}
+	if got := CheckItemImageOverflow(ok); len(got) != 0 {
+		t.Errorf("合规的单不该报超标: %+v", got)
+	}
+}
+
+// TestRowImages 图片跟着明细走：第 N 条明细的图只写第 N 行。
+//
+// 老实例（图片是整单一个顶层控件）没有明细级图片 → 退回旧行为：整单的图挂第一行。
+func TestRowImages(t *testing.T) {
+	info := &purchaseInfo{
+		Images: []string{"整单-1"}, // 老表单形态
+		Items: []purchaseItem{
+			{Name: "A", Images: []string{"A-1"}},
+			{Name: "B", Images: []string{"B-1", "B-2"}},
+			{Name: "C"},
+		},
+	}
+	if got := rowImages(info, info.Items[0], 0); len(got) != 1 || got[0] != "A-1" {
+		t.Errorf("第 1 行应挂自己的图: %v", got)
+	}
+	if got := rowImages(info, info.Items[1], 1); len(got) != 2 || got[0] != "B-1" {
+		t.Errorf("第 2 行应挂自己的两张图: %v", got)
+	}
+	if got := rowImages(info, info.Items[2], 2); len(got) != 0 {
+		t.Errorf("第 3 行没有图就不该挂: %v", got)
+	}
+
+	// 老实例：没有明细级图片 → 整单的图只挂第一行
+	old := &purchaseInfo{Images: []string{"整单-1", "整单-2"},
+		Items: []purchaseItem{{Name: "A"}, {Name: "B"}}}
+	if got := rowImages(old, old.Items[0], 0); len(got) != 2 {
+		t.Errorf("老实例整单的图应挂第一行: %v", got)
+	}
+	if got := rowImages(old, old.Items[1], 1); len(got) != 0 {
+		t.Errorf("老实例第二行不该挂整单的图: %v", got)
+	}
+}

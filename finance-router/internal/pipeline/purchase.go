@@ -64,6 +64,13 @@ type purchaseItem struct {
 	Spec   string
 	Amount float64
 	Qty    float64
+	// Images 是这条明细自己的「商品图片」临时直链。
+	//
+	// ★ 2026-10-14 用户口径：「商品图片和明细绑定，一个明细只能填一张」——
+	//   审批表单里「商品图片（只能填一张）」已经**挪进费用明细**（每条明细一个附件控件），
+	//   所以图片跟着明细走：第 N 条明细的图只写第 N 行。
+	//   老实例（图片是整单一个顶层控件）没有这个字段，见 info.Images 的回退。
+	Images []string
 }
 
 func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
@@ -117,6 +124,18 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	}
 	// 「项目审批负责人」（contact 控件）要换成 open_id 才能写进人员列。
 	resolveApproverOpenID(ctx, client, info)
+	// ★ 2026-10-14 口径：一条明细只能填一张商品图片，多了**提交时就该被退回**
+	//   （见 BouncePurchaseMultiImages）。真走到"已通过"这里说明那一步没拦住
+	//   （例如审批节点是自动通过、没有 PENDING 事件）—— 不能丢图，但必须大声说。
+	if over := CheckItemImageOverflow(info); len(over) > 0 {
+		var parts []string
+		for _, o := range over {
+			parts = append(parts, fmt.Sprintf("%s=%d 张", o.Name, o.Count))
+		}
+		fmt.Printf("  ⚠ 采购 %s 有 %d 条明细的商品图片多于 1 张（本该在提交时被退回）：%s\n"+
+			"     ↳ 仍按明细原样落表，请人工确认这几行的「商品图片」\n",
+			short(info.InstanceCode), len(over), strings.Join(parts, "、"))
+	}
 	approverLog := info.ProjectApproverName
 	if approverLog == "" {
 		approverLog = info.ProjectApproverID
@@ -235,10 +254,11 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 					}
 					requestIDs = append(requestIDs, recID)
 					fmt.Printf("  ✓ 采购申请表行 %d record=%s %s\n", i+1, recID, it.Name)
-					// 商品图片是"整条审批"的，挂到第一行即可（按明细拆行时不重复挂）
-					if i == 0 && len(info.Images) > 0 {
+					// ★ 2026-10-14 用户口径：商品图片与明细绑定（一条明细一张图）→
+					//   第 N 条明细的图写第 N 行；老实例（整单一个控件）见 rowImages 的回退。
+					if imgs := rowImages(info, it, i); len(imgs) > 0 {
 						n, err := attachRequestImages(ctx, client, cfg, prBase.AppToken, prTable,
-							recID, info.Images)
+							recID, imgs)
 						if err != nil {
 							fmt.Printf("  ⚠ 商品图片转存失败（不影响其它字段）: %v\n", err)
 						} else {
@@ -541,6 +561,9 @@ func parsePurchase(detail *feishu.InstanceDetail) (*purchaseInfo, error) {
 		case w.Type == "fieldList":
 			info.Items = parseFieldList(w.Value)
 		case w.Type == "attachmentV2" && strings.Contains(w.Name, "商品图片"):
+			// ★ 老实例（2026-10-14 之前）：「商品图片」是**整单一个顶层控件**。
+			//   新表单已经把它挪进「费用明细」（每条明细一张）→ 这里读不到，
+			//   图片由 parseFieldList 挂到各自的明细上（purchaseItem.Images）。
 			info.Images = w.AttachmentURLs()
 		}
 	}
@@ -598,6 +621,9 @@ func parseFieldList(raw json.RawMessage) []purchaseItem {
 				it.Amount = floatVal(sub.Value)
 			case sub.Name == "数量":
 				it.Qty = floatVal(sub.Value)
+			case sub.Type == "attachmentV2" && strings.Contains(sub.Name, "商品图片"):
+				// 每条明细自己的「商品图片（只能填一张）」
+				it.Images = feishu.AttachmentURLsOf(sub.Value)
 			}
 		}
 		if it.Name == "" && it.Amount == 0 {
@@ -856,16 +882,48 @@ func BackfillPurchaseImages(ctx context.Context, cfg *config.Config, instanceCod
 	if err != nil {
 		return err
 	}
-	if len(info.Images) == 0 {
+	// ★ 2026-10-14：图片挂在明细里 → 逐行补传（第 N 条明细的图 → 第 N 行）。
+	//   老实例仍是整单一个控件 → 退回旧行为：全部补到第一行。
+	total := 0
+	for i, recID := range rec.RequestRecordIDs {
+		item := purchaseItem{}
+		if i < len(info.Items) {
+			item = info.Items[i]
+		}
+		imgs := rowImages(info, item, i)
+		if len(imgs) == 0 {
+			continue
+		}
+		n, err := attachRequestImages(ctx, client, cfg, prBase.AppToken, prTable, recID, imgs)
+		if err != nil {
+			return err
+		}
+		total += n
+		fmt.Printf("  ✓ 行 %d（%s）补传 %d 张商品图片\n", i+1, recID, n)
+	}
+	if total == 0 {
 		fmt.Println("该采购审批里没有「商品图片」，无需补传")
 		return nil
 	}
-	n, err := attachRequestImages(ctx, client, cfg, prBase.AppToken, prTable,
-		rec.RequestRecordIDs[0], info.Images)
-	if err != nil {
-		return err
+	fmt.Printf("✓ 已补传 %d 张商品图片 → %d 行\n", total, len(rec.RequestRecordIDs))
+	return nil
+}
+
+// rowImages 决定第 i 条明细行该挂哪些商品图片。
+//
+// ★ 2026-10-14 用户口径：「商品图片和明细绑定，一个明细只能填一张」——
+// 新表单把「商品图片（只能填一张）」放进了费用明细里，所以图片跟着明细走：
+// 第 N 条明细的图只写第 N 行（第一条明细的图不再"顺带"挂给别的行）。
+//
+// 老实例（2026-10-14 之前提交的）图片是**整单一个顶层控件**：那种单没有
+// 明细级图片，退回旧行为 —— 整单的图挂第一行（当时的口径），不影响历史数据。
+func rowImages(info *purchaseInfo, it purchaseItem, i int) []string {
+	if len(it.Images) > 0 {
+		return it.Images
 	}
-	fmt.Printf("✓ 已补传 %d 张商品图片 → %s\n", n, rec.RequestRecordIDs[0])
+	if i == 0 && info != nil {
+		return info.Images
+	}
 	return nil
 }
 

@@ -635,6 +635,14 @@ func (w FormWidget) Key() string {
 	return w.Name
 }
 
+// AttachmentURLsOf 是 AttachmentURLs 的裸值版本。
+//
+// 用途：**费用明细里的子控件**没有 FormWidget 包装（只有 name/type/value），
+// 解析时只有一个 json.RawMessage —— 但附件值的结构完全一样。
+func AttachmentURLsOf(raw json.RawMessage) []string {
+	return FormWidget{Value: raw}.AttachmentURLs()
+}
+
 // AttachmentURLs 从附件控件的 value 里提取下载 URL。
 //
 // 【实测结构（2026-09-13，真实审批实例）】审批实例里 attachmentV2 / image 控件的

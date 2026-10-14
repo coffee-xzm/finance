@@ -264,6 +264,10 @@ func DefaultDict() Dict {
 				//   approvalprobe 建出一张带已删控件的单，飞书直接 1390001 拒）。
 				"detail_name":   "widget16510609105290001",
 				"detail_amount": "widget16510609358260001",
+				// ★ 2026-10-14：用户把「商品图片（只能填一张）」挪进了费用明细
+				//   —— 每条明细一个附件控件（id 沿用原来的 widget16510609389860001）。
+				//   建单（approvalprobe）要用它；线上实例由 parseFieldList 按名字读。
+				"detail_image": "widget16510609389860001",
 			},
 			// 「27-流水登记」表单控件（2026-09-21 只读读到的 8 个控件）。
 			RoleLedgerRegister: {

@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -30,6 +31,10 @@ import (
 	"github.com/coffee/finance-router/internal/config"
 	"github.com/coffee/finance-router/internal/feishu"
 )
+
+// probePNG1x1 是一张 1x1 的红色 PNG —— 建单时给每条明细塞一张"占位商品图片"，
+// 免得必填的附件控件为空导致建单失败（它同时让 -purchase-images 的"多张"测试有意义）。
+const probePNG1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC"
 
 func main() {
 	cfgPath := flag.String("config", "", "config.yml 路径")
@@ -45,6 +50,9 @@ func main() {
 	purchaseGroup := flag.String("purchase-group", "视觉组", "-create-purchase 的所属项目组")
 	purchaseAmounts := flag.String("purchase-amounts", "12.5,7", "-create-purchase 的各条明细金额（逗号分隔，表单里金额已是总价）")
 	purchaseProject := flag.String("purchase-project", "流水登记流程测试", "-create-purchase 的「项目名称」")
+	purchaseImages := flag.String("purchase-images", "",
+		"-create-purchase：给**第一条明细**额外挂的商品图片路径（逗号分隔）；"+
+			"给 2 个及以上就是「一条明细填了多张」，用来测自动退回")
 	purchaseApprover := flag.String("purchase-approver", "", "-create-purchase 的「项目审批负责人」user_id（默认用提交人自己）")
 	createReg := flag.Bool("create-register", false,
 		"★写：创建一张「27-流水登记」测试实例（用于联调 notify→覆盖流水→开票 全链路）")
@@ -133,7 +141,8 @@ func main() {
 				approver = cfg.Feishu.AdminUserID
 			}
 		}
-		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *purchaseProject, approver, *uuid)
+		runCreatePurchase(ctx, cfg, c, *user, *purchaseGroup, *purchaseAmounts, *purchaseProject,
+			approver, *purchaseImages, *uuid)
 		return
 	case *createReg:
 		u := *regUser
@@ -228,7 +237,7 @@ func runCreate(ctx context.Context, c *feishu.Client, code, user, deptName, dept
 // 只能是"一条采购审批通过"。用测试审批表单（`采购审批 - 27Test`）建单即为此用途。
 // ★ 会真的写飞书：建实例 + （可再 -approve）同意，并触发下游流水登记/开票。
 func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client,
-	user, group, amounts, project, approver, uuid string) {
+	user, group, amounts, project, approver, imagePaths, uuid string) {
 
 	appr, ok := cfg.ApprovalByRole(config.RolePurchase)
 	if !ok || appr.Code == "" {
@@ -241,13 +250,46 @@ func runCreatePurchase(ctx context.Context, cfg *config.Config, c *feishu.Client
 	nameID := cfg.Control(config.RolePurchase, "detail_name")
 	amtID := cfg.Control(config.RolePurchase, "detail_amount")
 
+	// ★ 2026-10-14 用户口径：商品图片与明细绑定（一条明细一张）。
+	//   表单把「商品图片（只能填一张）」挪进了费用明细 → 建单时每条明细都要带一张，
+	//   这里默认传一张内置的 1x1 PNG；-purchase-images 给第一条明细**多**挂几张，
+	//   用来验证服务会把它退回发起人。
+	imgID := cfg.Control(config.RolePurchase, "detail_image")
+	if imgID == "" {
+		imgID = "widget16510609389860001" // 兜底：线上这个子控件的 id
+	}
+	basePNG, _ := base64.StdEncoding.DecodeString(probePNG1x1)
+	defCode, err := c.UploadApprovalFile(ctx, "probe-1px.png", "attachment", basePNG)
+	if err != nil {
+		die(fmt.Errorf("上传探针图片失败: %w", err))
+	}
+	extra := []string{}
+	for _, p := range strings.Split(imagePaths, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				die(fmt.Errorf("读图片 %s 失败: %w", p, err))
+			}
+			code, err := c.UploadApprovalFile(ctx, filepath.Base(p), "attachment", b)
+			if err != nil {
+				die(fmt.Errorf("上传图片 %s 失败: %w", p, err))
+			}
+			extra = append(extra, code)
+		}
+	}
+
 	var rows [][]map[string]any
 	names := []string{"流程测试-明细A", "流程测试-明细B", "流程测试-明细C"}
 	for i, a := range amts {
 		// ★ 2026-10-12：采购表单里的「数量」已被用户删除，明细只留 名称+金额
+		imgs := []string{defCode}
+		if i == 0 && len(extra) > 0 {
+			imgs = append(imgs, extra...) // 第一条明细故意多张 → 服务应当退回
+		}
 		rows = append(rows, []map[string]any{
 			{"id": nameID, "type": "input", "value": names[i%len(names)]},
 			{"id": amtID, "type": "amount", "value": a, "currency": "CNY"},
+			{"id": imgID, "type": "attachmentV2", "value": imgs},
 		})
 	}
 	// ★ 2026-10-13 用户换了采购表单：「所属项目组」「项目名称」变成**多维表格关联**控件
