@@ -90,6 +90,10 @@ func TestRowKeySeparatesInvoicesOfOneInstance(t *testing.T) {
 }
 
 // 有单据没配上 → 整单进人工，不能自动通过。
+//
+// ★ 2026-10-13 起：整单只有一行时（= 只有一张发票），没配上的单据**图也要挂进这一行**
+// —— 用户口径「多张订单截图与多张付款记录各放进一个格子」。
+// 以前它们只出现在差异说明的一句话里，人想看图只能回审批单。
 func TestPlanRowsLeftoverForcesManual(t *testing.T) {
 	evs := []store.Evidence{
 		mkEv("发票文件", "invoice", 1, "INV-A"),
@@ -114,8 +118,79 @@ func TestPlanRowsLeftoverForcesManual(t *testing.T) {
 	if rows[0].Problem == "" {
 		t.Error("必须记下问题原因，否则自动通过会把人该看的单吞掉")
 	}
-	if !strings.Contains(rows[0].Explain, "没能配到任何发票") {
-		t.Errorf("差异说明里要说清原因，得到 %q", rows[0].Explain)
+	if !strings.Contains(rows[0].Explain, "图已一并放进本行格子") {
+		t.Errorf("差异说明里要说清「没配上的图已挂上」，得到 %q", rows[0].Explain)
+	}
+	if !rows[0].OnlyRow {
+		t.Error("只有一个分组时应标 OnlyRow（附件按表单补齐要靠它）")
+	}
+	if n := len(rows[0].OrderEvs); n != 2 {
+		t.Errorf("单行时没配上的订单截图也要挂上，得到 %d 张", n)
+	}
+}
+
+// 反向护栏：多行（一单多票）时，没配上的单据**绝不能**塞进某一行 ——
+// 那正是"图片张冠李戴"的老事故。
+func TestPlanRowsMultiRowKeepsLeftoversOut(t *testing.T) {
+	evs := []store.Evidence{
+		mkEv("发票文件", "invoice", 1, "INV-A"),
+		mkEv("发票文件", "invoice", 2, "INV-B"),
+		mkEv("订单截图", "order", 1, ""),
+		mkEv("付款记录", "payment", 1, ""), // 没配上
+	}
+	groups := []store.DocGroup{
+		{GroupIndex: 0, InvoiceNo: "INV-A", InvoiceEv: "发票文件:1",
+			OrderEvs: []string{"订单截图:1"}, Matched: true,
+			InvoiceTotalCent: cent(100), SupportTotalCent: cent(100)},
+		{GroupIndex: 1, InvoiceNo: "INV-B", InvoiceEv: "发票文件:2", Matched: true,
+			InvoiceTotalCent: cent(200), SupportTotalCent: cent(200)},
+	}
+	inst := mkInst(evs, groups, nil)
+	inst.Sub.Leftover = []string{"付款记录:1"}
+
+	rows := planRows(inst)
+	if len(rows) != 2 {
+		t.Fatalf("想要 2 行，得到 %d", len(rows))
+	}
+	for i, r := range rows {
+		if r.OnlyRow {
+			t.Errorf("行 %d 不该标 OnlyRow（这不是单行实例）", i)
+		}
+		if len(r.PaymentEvs) != 0 {
+			t.Errorf("行 %d 混进了没配上的付款图（张冠李戴）: %d 张", i, len(r.PaymentEvs))
+		}
+		if !strings.Contains(r.Explain, "没能配到任何发票") {
+			t.Errorf("多行时没人归属的图要留在说明里提醒人工，行 %d = %q", i, r.Explain)
+		}
+	}
+}
+
+// 单行、且所有单据都配上了：结论「一致」，说明里不该出现"没配上"。
+func TestPlanRowsSingleRowNoLeftover(t *testing.T) {
+	evs := []store.Evidence{
+		mkEv("发票文件", "invoice", 1, "INV-A"),
+		mkEv("订单截图", "order", 1, ""),
+		mkEv("订单截图", "order", 2, ""),
+		mkEv("付款记录", "payment", 1, ""),
+		mkEv("付款记录", "payment", 2, ""),
+	}
+	groups := []store.DocGroup{
+		{GroupIndex: 0, InvoiceNo: "INV-A", InvoiceEv: "发票文件:1",
+			OrderEvs:         []string{"订单截图:1", "订单截图:2"},
+			PaymentEvs:       []string{"付款记录:1", "付款记录:2"},
+			Matched:          true,
+			InvoiceTotalCent: cent(12345), SupportTotalCent: cent(12345)},
+	}
+	rows := planRows(mkInst(evs, groups, nil))
+	if len(rows) != 1 || !rows[0].OnlyRow {
+		t.Fatalf("一张发票一行，得到 %d 行 OnlyRow=%v", len(rows), rows[0].OnlyRow)
+	}
+	if rows[0].Verdict != "一致" || rows[0].Problem != "" {
+		t.Errorf("都对上了应判「一致」，得到 %q/%q", rows[0].Verdict, rows[0].Problem)
+	}
+	if len(rows[0].OrderEvs) != 2 || len(rows[0].PaymentEvs) != 2 {
+		t.Errorf("两张订单 + 两张付款都要挂在这一行：%d/%d",
+			len(rows[0].OrderEvs), len(rows[0].PaymentEvs))
 	}
 }
 

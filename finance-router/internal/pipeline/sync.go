@@ -237,6 +237,17 @@ type plannedRow struct {
 	Verdict string // 一致 / 存疑 / 缺件
 	Problem string // 非空 = 不能自动通过，必须人看
 	Explain string // 给人看的差异说明（不含哈希/模型等技术细节）
+
+	// OnlyRow = 这个实例**只落一行**（= 整单只有一张发票）。
+	//
+	// ★ 用户 2026-10-13 口径：「多个明细都在一张发票上时，表格里只记录一行，
+	// 多张付款记录与多张订单截图各放进一个格子中」。
+	// 单行时不存在"这张图属于哪张票"的歧义，所以：
+	//   · 没配进分组的订单/付款（Leftover）也一并挂到这一行（见 planRowsByGroup）；
+	//   · 附件可以放心地按**表单附件**补齐（见 buildRowFields 的 OnlyRow 分支）。
+	// 多行（一单多票）时绝不能这么做 —— 那会把别的票的图拉进来
+	// （见 TestPlanRowsAttributesEvidencePerGroup 钉住的那次张冠李戴事故）。
+	OnlyRow bool
 }
 
 func (r plannedRow) title() string {
@@ -249,7 +260,11 @@ func (r plannedRow) title() string {
 
 // planRows 把一个实例拆成"一张发票一行"。
 func planRows(inst store.SyncInstance) []plannedRow {
-	return markDupRows(inst, planRowsByGroup(inst))
+	rows := markDupRows(inst, planRowsByGroup(inst))
+	if len(rows) == 1 {
+		rows[0].OnlyRow = true
+	}
+	return rows
 }
 
 // dupProblem 用人话说明"为什么判重复"（首次提交它的实例是审计线索）。
@@ -288,8 +303,7 @@ func planRowsByGroup(inst store.SyncInstance) []plannedRow {
 		instProblem = "提交形态不符合规定：" + inst.Sub.FormProblem
 	}
 	if n := len(inst.Sub.Leftover); n > 0 {
-		instProblem = joinProblem(instProblem,
-			fmt.Sprintf("有 %d 份单据没能配到任何发票（%s）", n, strings.Join(inst.Sub.Leftover, "、")))
+		instProblem = joinProblem(instProblem, leftoverProblem(inst.Sub.Leftover))
 	}
 
 	if len(inst.Groups) == 0 {
@@ -337,7 +351,50 @@ func planRowsByGroup(inst store.SyncInstance) []plannedRow {
 		r.Explain = explainRow(r)
 		out = append(out, r)
 	}
+
+	// ★ 整单只有一行（「多个明细都在一张发票上」）时：把**没配进分组的**订单/付款
+	//   也挂到这一行。
+	//
+	// 用户 2026-10-13 口径：一张发票 + 多张订单截图 + 多张付款记录时，
+	// 表里只记一行，多张订单/付款**各放进一个格子**。
+	// 而分组是按"配对键 / 金额"做的：配不上的单据会进 Leftover，
+	// 以前它们只体现在「差异说明」的一句话里 —— **图根本不会出现在表里**，
+	// 人想看那张付款记录只能回审批单。单行时不存在归属歧义（这些单据都属于
+	// 这唯一一张发票），所以一并挂上，并把说明改成人话。
+	if len(out) == 1 {
+		if lo := resolveMany(idx, inst.Sub.Leftover, nil); len(lo) > 0 {
+			for _, e := range lo {
+				switch {
+				case e.Kind == "order", e.Slot == "订单截图":
+					out[0].OrderEvs = append(out[0].OrderEvs, e)
+				case e.Kind == "payment", e.Slot == "付款记录":
+					out[0].PaymentEvs = append(out[0].PaymentEvs, e)
+				}
+			}
+			out[0].OrderEvs = dedupEvidence(out[0].OrderEvs)
+			out[0].PaymentEvs = dedupEvidence(out[0].PaymentEvs)
+			soft := fmt.Sprintf("有 %d 份订单/付款没能按单号或金额配对（图已一并放进本行格子，请人工核对）",
+				len(lo))
+			if strings.Contains(out[0].Problem, leftoverProblem(inst.Sub.Leftover)) {
+				out[0].Problem = strings.Replace(out[0].Problem,
+					leftoverProblem(inst.Sub.Leftover), soft, 1)
+			} else {
+				out[0].Problem = joinProblem(out[0].Problem, soft)
+			}
+			// 有单据没配上 = 不能自动通过（保持存疑），只是不再让人"看不到图"。
+			out[0].Verdict = "存疑"
+			out[0].Explain = explainRow(out[0])
+		}
+	}
 	return out
+}
+
+// leftoverProblem 是"有 N 份单据没配上"的原始描述（多行实例的差异说明里用这句）。
+func leftoverProblem(refs []string) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("有 %d 份单据没能配到任何发票（%s）", len(refs), strings.Join(refs, "、"))
 }
 
 // amountProblem 用人话描述"发票与支撑单据对不上"。
@@ -519,18 +576,31 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 		}
 	}
 
-	// ── 「付款记录」：本地没有付款证据时，直接以**发票单表单**为准 ──
+	// ── 单行实例（= 整单一张发票）：附件以**表单**为准补齐 ──
 	//
-	// ★ 2026-10-12 用户口径：「发票表里，如果填了付款记录的也要同步」。
-	//   表单里传了、本地却一条付款证据都没有（整单被判重复、或抽取没入库）时，
-	//   这一列会一直空着 —— 这里把表单里的付款附件直接转存进这一列。
-	//   更新路径是"只填空单元格"（blankOnly），服务/人写过的值不会被覆盖。
-	if len(r.PaymentEvs) == 0 && f[R("payment_att")] == nil {
-		if urls := invoiceFormPaymentURLs(ctx, c, r.Sub.InstanceCode); len(urls) > 0 {
-			if err := attachURLs(ctx, c, appToken, f, R("payment_att"), urls, dryRun); err != nil {
-				fmt.Printf("  ⚠ %s「付款记录」从表单转存失败: %v\n", short(r.Sub.InstanceCode), err)
+	// ★ 用户 2026-10-13 口径：「多个明细都在一张发票上时，表格里只记录一行，
+	//   多张付款记录与多张订单截图**各放进一个格子中**」。
+	//
+	// 本地证据表是"抽取结果"，可能整单都没有（被判重复、抽取没入库），
+	// 那种时候表里这一格会空着 —— 但审批表单里明明传了。单行时把表单里
+	// 该控件的附件全部转存进这一格（多张 → 同一个附件格里多张图）。
+	//   · 只在**这一格还是空的**时候补：本地已有证据时不覆盖，避免同一张图重复两次；
+	//   · 只对**单行**这么做：多行时表单里的图分不清属于哪张票，全塞进去就是张冠李戴。
+	if r.OnlyRow {
+		fillFromForm := func(slot, keyword string) {
+			if f[slot] != nil {
+				return
+			}
+			urls := formAttachmentURLs(ctx, c, r.Sub.InstanceCode, keyword)
+			if len(urls) == 0 {
+				return
+			}
+			if err := attachURLs(ctx, c, appToken, f, slot, keyword, urls, dryRun); err != nil {
+				fmt.Printf("  ⚠ %s 的「%s」从表单转存失败: %v\n", short(r.Sub.InstanceCode), keyword, err)
 			}
 		}
+		fillFromForm(R("order_att"), "订单截图")
+		fillFromForm(R("payment_att"), "付款记录")
 	}
 
 	// ── 核对结论 ──
@@ -539,11 +609,11 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 	return f, nil
 }
 
-// invoiceFormPaymentURLs 读「27发票收集」表单里「付款记录」控件的附件（临时直链）。
+// formAttachmentURLs 读「27发票收集」表单里某个附件控件（按控件名包含匹配）的临时直链。
 //
 // 直链 24h 失效，所以拿到就立刻转存成多维表格附件（见 attachURLs）。
-func invoiceFormPaymentURLs(ctx context.Context, c *feishu.Client, instanceCode string) []string {
-	if c == nil || instanceCode == "" {
+func formAttachmentURLs(ctx context.Context, c *feishu.Client, instanceCode, nameContains string) []string {
+	if c == nil || instanceCode == "" || nameContains == "" {
 		return nil
 	}
 	det, _, err := c.GetInstanceDetail(ctx, instanceCode)
@@ -555,7 +625,7 @@ func invoiceFormPaymentURLs(ctx context.Context, c *feishu.Client, instanceCode 
 		return nil
 	}
 	for _, w := range ws {
-		if w.Type == "attachmentV2" && strings.Contains(w.Name, "付款记录") {
+		if w.Type == "attachmentV2" && strings.Contains(w.Name, nameContains) {
 			return w.AttachmentURLs()
 		}
 	}
@@ -563,8 +633,14 @@ func invoiceFormPaymentURLs(ctx context.Context, c *feishu.Client, instanceCode 
 }
 
 // attachURLs 把若干临时直链下载后上传成多维表格附件，写进某个附件字段。
+//
+// namePrefix 是上传文件名前缀（「订单截图」/「付款记录」），几张就编号几张；
+// 追加语义：同一个格子里已经有的附件不会被冲掉。
 func attachURLs(ctx context.Context, c *feishu.Client, appToken string,
-	f map[string]any, slot string, urls []string, dryRun bool) error {
+	f map[string]any, slot, namePrefix string, urls []string, dryRun bool) error {
+	if namePrefix == "" {
+		namePrefix = "附件"
+	}
 	var toks []map[string]string
 	for i, u := range urls {
 		if dryRun {
@@ -576,7 +652,7 @@ func attachURLs(ctx context.Context, c *feishu.Client, appToken string,
 		if err != nil {
 			return fmt.Errorf("下载第 %d 张失败: %w", i+1, err)
 		}
-		name := fmt.Sprintf("付款记录-%d%s", i+1, extByContentType(res.ContentType))
+		name := fmt.Sprintf("%s-%d%s", namePrefix, i+1, extByContentType(res.ContentType))
 		tok, err := c.UploadMedia(ctx, appToken, "bitable_image", name, buf.Bytes())
 		if err != nil {
 			return fmt.Errorf("上传第 %d 张失败: %w", i+1, err)
