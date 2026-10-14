@@ -119,9 +119,14 @@ func main() {
 				"  notify        给「待审」的行发私信\n"+
 				"  remind        周期提醒（待提交发票催提交人 / 收支表缺字段汇总）\n"+
 				"  sync-progress 对账补写：发票单已通过 → 流水行「发票收集进度」=已通过\n"+
+				"  balance-notice 补发「项目组余额」私信（需 -instance；配 -to 只发给自己测试）\n"+
 				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）")
 		taskForce = flag.Bool("task-force", false, "配合 -task regroup：连已有分组一起重算")
 		taskDry   = flag.Bool("task-dry", false, "配合 -task：只打印，不写库/不写表")
+		// balance-notice 专用（机器人上没有 Go，只能靠这个二进制补发/自测）
+		taskInstance = flag.String("instance", "", "配合 -task balance-notice：采购实例 code")
+		taskTo       = flag.String("to", "",
+			"配合 -task balance-notice：收件人覆盖（user_id，测试用；改发时不写留痕）")
 	)
 	flag.Parse()
 
@@ -141,7 +146,7 @@ func main() {
 	// 一次性运维任务：**在开库之前**分流，避免同时开两个连接。
 	// 机器人上没装 Go，这些运维动作只能由这个二进制自己提供。
 	if *task != "" {
-		if err := runTask(*task, *cfgPath, *taskForce, *taskDry); err != nil {
+		if err := runTask(*task, *cfgPath, *taskForce, *taskDry, *taskInstance, *taskTo); err != nil {
 			fmt.Fprintf(os.Stderr, "\n✗ %v\n", err)
 			os.Exit(1)
 		}
@@ -1027,7 +1032,7 @@ var _ = lark.NewClient
 // 为什么放在 serve 里：机器人上**没有 Go**，只有这个编译好的二进制。
 // 没有这条路径，任何回填（分组规则改了、元信息列后加）都只能靠
 // "把库拷回来改完再拷回去"，既麻烦又容易出错。
-func runTask(task, cfgPath string, force, dry bool) error {
+func runTask(task, cfgPath string, force, dry bool, instance, to string) error {
 	switch task {
 	case "refresh-meta":
 		return pipeline.RefreshMeta(cfgPath, dry)
@@ -1052,6 +1057,12 @@ func runTask(task, cfgPath string, force, dry bool) error {
 			CfgPath: cfgPath, DryRun: dry, Force: force,
 		})
 		return err
+	case "balance-notice":
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		return pipeline.RunBalanceNotice(c, pipeline.BalanceNoticeOptions{
+			CfgPath: cfgPath, Instance: instance, ToUserID: to, DryRun: dry,
+		})
 	case "purge-all":
 		return pipeline.PurgeAll(cfgPath, dry)
 	default:

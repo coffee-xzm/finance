@@ -70,6 +70,31 @@ purchase_balance:
   电控组 −701.00 ／ 视觉组 0.00。组名与采购的「所属项目组」**同名**，可直接匹配。
 - 端到端：下一张采购审批通过时，日志里应出现
   `✓ 已私信 <user_id>：<组> 可用余额 <金额> 元`，提交人收到上面那条私信。
+- **本地实测（2026-10-14）**：拿当天早上已经处理完的那张采购（`飞镖组`）跑
+  `-balance-notice -balance-to <自己的 user_id>`，正文与上面模板逐字一致、
+  余额 `-506.60` 与表里一致、私信送达 —— 解析 → 匹配 → 取数 → 发送全链路打通。
+
+### 4.1 补发与测试（运维入口）
+
+```bash
+# 补发：功能上线前已经处理完的采购，补一条给提交人（会写留痕，事件重放不再发）
+go run ./cmd/purchase -instance <采购实例code> -balance-notice
+# 测试：只发给自己看正文（改收件人 + **不写留痕**，真实的补发/事件触发不受影响）
+go run ./cmd/purchase -instance <采购实例code> -balance-notice -balance-to <user_id>
+# 只看正文不发：再加 -dry-run
+```
+
+机器人上没有 Go，用同一个二进制的运维入口补发/自测（留痕落在**那台机器**的本地库里）：
+
+```bash
+cd /home/wdr/finance/finance-router
+./bin/serve -task balance-notice -instance <采购实例code> -task-dry   # 只看正文
+./bin/serve -task balance-notice -instance <采购实例code>             # 补发给提交人
+./bin/serve -task balance-notice -instance <采购实例code> -to <user_id>  # 发给自己测试（不写留痕）
+```
+
+★ 补发请用**跑着常驻服务的那台机器**（机器人）：留痕写在它的本地库，
+这样事件的补漏扫描重跑时不会再发一遍。
 
 ## 5. 已知限制（都是"说清楚"而不是"以后再说"）
 

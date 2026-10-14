@@ -10,6 +10,8 @@
 //	go run ./cmd/purchase -instance <采购实例code> -force     # 忽略本地已完成标记
 //	go run ./cmd/purchase -instance <采购实例code> -resync-ledger   # 补流水行的空单元格（如「关联人」）
 //	go run ./cmd/purchase -instance <采购实例code> -resync-request  # 补采购申请表的空单元格
+//	go run ./cmd/purchase -instance <采购实例code> -balance-notice   # 补发「项目组余额」私信
+//	go run ./cmd/purchase -instance <采购实例code> -balance-notice -balance-to <user_id>  # 发给自己测试
 package main
 
 import (
@@ -37,6 +39,11 @@ func main() {
 		"按「只填空」补正已写的**流水行**（如线上新增的「关联人」列）")
 	notice := flag.Bool("notice", false,
 		"只打印 notify 模式会私信给流水登记人的那段文字（不写、不发）")
+	balanceNotice := flag.Bool("balance-notice", false,
+		"只跑「项目组余额私信」这一步：补发给提交人（配 -balance-to 改发给自己测试；"+
+			"-to 测试不写留痕）")
+	balanceTo := flag.String("balance-to", "",
+		"-balance-notice 的收件人覆盖（user_id；测试用，改发的同时不写留痕）")
 	flag.Parse()
 	if *instance == "" {
 		fmt.Fprintln(os.Stderr, "✗ 必须给 -instance <采购实例code>")
@@ -92,6 +99,15 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(text)
+		return
+	}
+	if *balanceNotice {
+		if err := pipeline.RunBalanceNotice(ctx, pipeline.BalanceNoticeOptions{
+			CfgPath: p, Instance: *instance, ToUserID: *balanceTo, DryRun: *dryRun,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "✗ %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if *resync {

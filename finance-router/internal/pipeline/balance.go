@@ -55,36 +55,9 @@ func NotifyPurchaseBalance(ctx context.Context, cfg *config.Config, client *feis
 		return nil
 	}
 
-	groupField := cfg.PurchaseBalanceGroupField()
-	balanceField := cfg.PurchaseBalanceField()
-	recs, err := client.SearchBitableRecords(ctx, cfg.PurchaseBalance.AppToken,
-		cfg.PurchaseBalance.Table, nil, balanceMaxScan)
+	balance, err := lookupGroupBalance(ctx, cfg, client, info.ProjectGroup)
 	if err != nil {
-		return fmt.Errorf("读「项目组可用余额」表失败: %w", err)
-	}
-	if len(recs) >= balanceMaxScan {
-		fmt.Printf("  ⚠ 项目组余额表扫到 %d 行（已达上限），可能有更靠后的行没看到\n", len(recs))
-	}
-
-	var balance float64
-	found := false
-	var groups []string
-	for _, r := range recs {
-		g := strings.TrimSpace(firstString(r.Fields[groupField]))
-		if g == "" {
-			continue
-		}
-		groups = append(groups, g)
-		if g == strings.TrimSpace(info.ProjectGroup) {
-			balance = firstNumber(r.Fields[balanceField])
-			found = true
-			break
-		}
-	}
-	if !found {
-		// 找不到不静默：把表里实际有哪些组打出来（对不上时一眼看出是改名还是漏建行）。
-		return fmt.Errorf("「项目组可用余额」表里没有项目组 %q（表里是：%s）",
-			info.ProjectGroup, strings.Join(groups, "/"))
+		return err
 	}
 
 	text := purchaseBalanceText(cfg, info, balance)
@@ -104,6 +77,123 @@ func NotifyPurchaseBalance(ctx context.Context, cfg *config.Config, client *feis
 		fmt.Printf("  ⚠ 余额私信留痕失败（不影响已发出的消息）: %v\n", err)
 	}
 	fmt.Printf("  ✓ 已私信 %s：%s 可用余额 %.2f 元\n", info.ApplicantID, info.ProjectGroup, balance)
+	return nil
+}
+
+// lookupGroupBalance 在「项目组可用余额」表里按组名查可用余额。
+//
+// 找不到时**不静默、也不猜 0**：把表里实际有哪些组打出来 ——
+// 对不上时一眼看出是"组改名了"还是"这组还没建行"。
+func lookupGroupBalance(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	group string) (float64, error) {
+
+	if !cfg.PurchaseBalanceOn() {
+		return 0, fmt.Errorf("config 里没配 purchase_balance（app_token/table）")
+	}
+	groupField := cfg.PurchaseBalanceGroupField()
+	balanceField := cfg.PurchaseBalanceField()
+	recs, err := client.SearchBitableRecords(ctx, cfg.PurchaseBalance.AppToken,
+		cfg.PurchaseBalance.Table, nil, balanceMaxScan)
+	if err != nil {
+		return 0, fmt.Errorf("读「项目组可用余额」表失败: %w", err)
+	}
+	if len(recs) >= balanceMaxScan {
+		fmt.Printf("  ⚠ 项目组余额表扫到 %d 行（已达上限），可能有更靠后的行没看到\n", len(recs))
+	}
+	var groups []string
+	for _, r := range recs {
+		g := strings.TrimSpace(firstString(r.Fields[groupField]))
+		if g == "" {
+			continue
+		}
+		groups = append(groups, g)
+		if g == strings.TrimSpace(group) {
+			return firstNumber(r.Fields[balanceField]), nil
+		}
+	}
+	return 0, fmt.Errorf("「项目组可用余额」表里没有项目组 %q（表里是：%s）",
+		group, strings.Join(groups, "/"))
+}
+
+// BalanceNoticeOptions 是"单独跑一次项目组余额私信"的入参（运维补发 / 本地测试用）。
+type BalanceNoticeOptions struct {
+	CfgPath  string
+	Instance string // 采购审批实例 code
+	// ToUserID 非空时改发给这个 user_id（测试用），并且**不写留痕** ——
+	// 这样真正的补发/事件触发仍然会发给提交人，测试不会把它吃掉。
+	ToUserID string
+	// DryRun 只打印正文，不发消息。
+	DryRun bool
+}
+
+// RunBalanceNotice 按采购实例补发（或测试）一条"项目组余额"私信。
+//
+// 两个用途：
+//
+//	① 补发：功能上线前已经处理完的采购，用 `-instance <code> -balance-notice` 补一条
+//	   （会写留痕，之后事件重放不会再发）；
+//	② 测试：配 -to <user_id> 只发给自己看正文长什么样（不写留痕）。
+func RunBalanceNotice(ctx context.Context, opts BalanceNoticeOptions) error {
+	p := opts.CfgPath
+	if p == "" {
+		f, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		p = f
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		return err
+	}
+	if opts.Instance == "" {
+		return fmt.Errorf("必须给采购实例 code")
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	detail, _, err := client.GetInstanceDetail(ctx, opts.Instance)
+	if err != nil {
+		return fmt.Errorf("读采购实例 %s: %w", opts.Instance, err)
+	}
+	info, err := parsePurchase(detail)
+	if err != nil {
+		return err
+	}
+	balance, err := lookupGroupBalance(ctx, cfg, client, info.ProjectGroup)
+	if err != nil {
+		return err
+	}
+	text := purchaseBalanceText(cfg, info, balance)
+	to := opts.ToUserID
+	if to == "" {
+		to = info.ApplicantID
+	}
+	if opts.DryRun {
+		fmt.Printf("（dry-run，未发送）收件人=%s（提交人 %s）\n%s", to, info.ApplicantID, text)
+		return nil
+	}
+	if err := sendWithAdminFallback(ctx, cfg, client, to, text,
+		fmt.Sprintf("采购「%s」已通过，%s 的可用余额是 %.2f 元：\n%s",
+			info.ProjectName, info.ProjectGroup, balance,
+			buildApprovalApplink(cfg, info.InstanceCode))); err != nil {
+		return err
+	}
+	if opts.ToUserID == "" {
+		// 补发才留痕；-to 测试不留痕（真实触发还能发）。
+		if err := db.RecordReminder(ctx, store.Reminder{
+			Kind:    store.ReminderPurchaseBalance,
+			Target:  info.InstanceCode,
+			Subject: info.SerialNumber,
+			Detail:  fmt.Sprintf("%s 可用余额 %.2f（补发）", info.ProjectGroup, balance),
+		}); err != nil {
+			fmt.Printf("  ⚠ 留痕失败（不影响已发出的消息）: %v\n", err)
+		}
+	}
+	fmt.Printf("✓ 已私信 %s：%s 可用余额 %.2f 元\n", to, info.ProjectGroup, balance)
 	return nil
 }
 
