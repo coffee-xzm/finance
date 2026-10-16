@@ -87,6 +87,9 @@ flow_register.A769076C-…
 
 - 全机器人日志里 `⊖ 已从「报销核对」删除` 共 5 处，**没有一条针对收支表**；
 - 代码里唯一的批量删除是 purge，只清「报销核对 / 整合」两张表
+
+> ⚠️ 2026-10-16 复核：现在还有 `pipeline.PurgePurchase`（采购被拒绝/撤回时删它写过的
+> 「27 - 收支表」与「27采购申请表」行，见 docs/42）—— "服务没有删除路径"这个前提不再成立。
   （`internal/pipeline/regroup.go:362` 的 `[]string{"submission", "integrated"}`）；
 - 机器人上没有任何脚本引用 flow base 的写入路径，`~/.bash_history` 也只有装机命令。
 
@@ -235,7 +238,10 @@ record_id 只在"当次运行内"使用
 | **多维表格文档（base）改名** | ✅ 不影响 | 全程按 `app_token` 寻址（`config.yml` 的 `bases.*.app_token`） |
 | **数据表改名** | ✅ 不影响 | 全程按 `table_id`（`tbl…`）寻址（`config.Table()`，`internal/config/dict.go:351-357`）。**注意**：人对人沟通/命令行里写"表名"的地方（如 `cmd/export -table 报销整合`）要人跟着改 |
 | **视图改名** | ✅ 不影响 | 程序用 `view_id`；只有"人在命令行里写视图名"的场景受影响 |
-| **列（字段）改名** | ❌ **会断** | 服务全程按**表头明文**引用字段：读表头来自 `internal/config/dict.go`（内置默认 + `config.yml` 覆盖），写入 payload 与 filter 都用它（`cfg.Field()` `dict.go:289`）。改了列名 → 写入报 `1254045 FieldNameNotFound`；用作筛选条件时更是**静默匹配不到**。目前**没有任何启动前校验**能提前发现（`cmd/doctor` 只做权限探针，不做"配置表头 vs 线上表头"比对——`dict.go:12` 的注释是期望，不是现状） |
+| **列（字段）改名** | ❌ **会断** | 服务全程按**表头明文**引用字段：读表头来自 `internal/config/dict.go`（内置默认 + `config.yml` 覆盖），写入 payload 与 filter 都用它（`cfg.Field()` `dict.go:289`）。改了列名 → 写入报 `1254045 FieldNameNotFound`；用作筛选条件时更是**静默匹配不到**。目前**没有任何启动前校验**能提前发现
+
+> ⚠️ 2026-10-16 复核：**这条已不成立** —— 2026-10-05 起 `serve` 启动会做表头自检
+> （`cmd/serve` 的 `warnMissingLedgerColumns` / 采购申请表同款），列名对不上会告警（见 docs/39 §自检）。（`cmd/doctor` 只做权限探针，不做"配置表头 vs 线上表头"比对——`dict.go:12` 的注释是期望，不是现状） |
 | **列类型变更**（如 URL↔文本、日期↔文本） | ⚠️ 视情况 | 读值有兼容层（`internal/bitable/value.go` 的 `TextOf/StringsOf/NumberOf/DateOf`），但写入格式是定死的（超链接必须 `{"link","text"}`、日期必须毫秒时间戳、单选必须内部 value）。改类型可能写入失败或读到空 |
 | **删行 / 整表重建 / 重导** | ❌ **会断**（本次事故） | `record_id` 是物理地址且不复用；本地缓存它当权威（§2） |
 | **开/关高级权限、协作者变更** | ⚠️ 可能 403 | 附件下载、写表都可能被拒；`cmd/doctor` 能探到权限类失败 |
