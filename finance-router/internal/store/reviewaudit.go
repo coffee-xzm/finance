@@ -1,10 +1,11 @@
 // reviewaudit.go（store 侧）—— 「报销核对」行的**链**与**快照**。
 //
 // 口径（用户 2026-10-16）：
-//   · 服务写入与人工修改都进同一条 **哈希链**（`audit_log`：append-only + prev_hash/row_hash）；
-//   · 每条链记录带该行的**全量版本**（detail 里 `version`）→ 最终状态代表表格状态、可复原；
-//   · `review_snapshot` 只是链头的物化缓存（可从链重建），用来做"逐行 diff"和报告；
-//   · **默认不回写表格**。
+//
+//	· 服务写入与人工修改都进同一条 **哈希链**（`audit_log`：append-only + prev_hash/row_hash）；
+//	· 每条链记录带该行的**全量版本**（detail 里 `version`）→ 最终状态代表表格状态、可复原；
+//	· `review_snapshot` 只是链头的物化缓存（可从链重建），用来做"逐行 diff"和报告；
+//	· **默认不回写表格**。
 package store
 
 import (
@@ -248,7 +249,7 @@ type ReviewFieldChange struct {
 
 // ReviewChainDetail 是链记录 detail 的解析结果。
 type ReviewChainDetail struct {
-	Changed []ReviewFieldChange         `json:"changed"`
+	Changed []ReviewFieldChange        `json:"changed"`
 	Version map[string]json.RawMessage `json:"version"`
 	Note    string                     `json:"note,omitempty"`
 }
