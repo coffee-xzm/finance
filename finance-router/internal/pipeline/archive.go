@@ -208,10 +208,15 @@ func RunArchive(opts ArchiveOptions) error {
 			continue
 		}
 		// 复制成功后才标记 —— 保证"标记了 = 确实归档过"
-		err = client.UpdateBitableRecord(ctx, appToken, srcID, r.RecordID, map[string]any{
+		archFields := map[string]any{
 			cfg.Field(config.BaseReview, "archived"):    true,
 			cfg.Field(config.BaseReview, "review_time"): time.Now().UnixMilli(),
-		})
+		}
+		err = client.UpdateBitableRecord(ctx, appToken, srcID, r.RecordID, archFields)
+		if err == nil {
+			noteServiceWriteFields(ctx, db, cfg, r.RecordID,
+				textOfField(r.Fields[cfg.Field(config.BaseReview, "instance_no")]), archFields)
+		}
 		if err != nil {
 			fmt.Printf("  ⚠ %s 已复制但标记失败（下次会重复归档，需人工核对）: %v\n", r.RecordID, err)
 		}

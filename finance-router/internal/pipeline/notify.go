@@ -22,9 +22,32 @@ import (
 	"github.com/coffee/finance-router/internal/config"
 	"github.com/coffee/finance-router/internal/feishu"
 	"github.com/coffee/finance-router/internal/notify"
+	"github.com/coffee/finance-router/internal/store"
 )
 
 const notifiedMark = "【已通知】"
+
+// noteServiceWriteFields 把"服务刚写下去的列"记进哈希链（见 reviewaudit.go）。
+//
+// 四处写盘点都要调：sync / archive / notify / reviewflow —— 漏一处，
+// 那次写入就会在下一次对账里被误报成"人工改动"。
+func noteServiceWriteFields(ctx context.Context, db *store.DB, cfg *config.Config,
+	recordID, instance string, fields map[string]any) {
+
+	if db == nil || recordID == "" || len(fields) == 0 {
+		return
+	}
+	obs := &ReviewRowObserver{DB: db, Cfg: cfg, Quiet: true}
+	written := map[string]json.RawMessage{}
+	for k, v := range fields {
+		if b, err := json.Marshal(v); err == nil {
+			written[k] = b
+		}
+	}
+	if err := obs.NoteServiceWrite(ctx, recordID, instance, written); err != nil {
+		fmt.Printf("  ⚠ 记录服务写入失败（下次对账可能误报人工改动）: %v\n", err)
+	}
+}
 
 func RunNotify(opts NotifyOptions) error {
 	cfgPath, dryRun, maxSend := opts.CfgPath, opts.DryRun, opts.MaxSend
@@ -141,9 +164,12 @@ func RunNotify(opts NotifyOptions) error {
 			newNote += " "
 		}
 		newNote += notifiedMark
-		if err := client.UpdateBitableRecord(ctx, appToken, tableID, r.RecordID,
-			map[string]any{explainField: newNote}); err != nil {
+		noteFields := map[string]any{explainField: newNote}
+		if err := client.UpdateBitableRecord(ctx, appToken, tableID, r.RecordID, noteFields); err != nil {
 			fmt.Printf("  ⚠ %s 已通知但标记失败（下次会重复通知）: %v\n", short(n.InstanceCode), err)
+		} else if db, derr := store.Open(cfg.Paths.DB); derr == nil {
+			noteServiceWriteFields(ctx, db, cfg, r.RecordID, n.InstanceCode, noteFields)
+			_ = db.Close()
 		}
 		sent++
 		fmt.Printf("  ✓ %s / %s 已通过 %s 通知\n", short(n.InstanceCode), n.Slot, used)

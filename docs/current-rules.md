@@ -150,6 +150,9 @@ bin/serve -task remind [-task-force|-task-dry]   # 周期提醒（发票催提�
 bin/serve -task refresh-meta | regroup | sync-progress
 bin/serve -task balance-notice -instance <采购实例code> [-to <user_id>]   # 余额私信补发/自测
 bin/serve -task unsuppress -instance <发票实例code> [-task-dry]           # 恢复"被人删过"的行
+bin/serve -task reconcile [-instance <发票实例code>] [-task-dry]          # 人工改动留痕 + 校验哈希链
+bin/serve -task review-history -instance <发票实例code>|-row <record_id>  # 某行/某实例的版本历史
+bin/serve -task rebuild-review [-instance <实例code>] [-task-apply]       # ★灾难复原★ 用链头写回核对表
 bin/serve -once <实例code>                       # 单实例走一遍处理（回填/自测）
 ```
 
@@ -157,19 +160,50 @@ bin/serve -once <实例code>                       # 单实例走一遍处理（
 - 日志：机器人 `~/robo_logs/log6/serve_*.log`；只读诊断脚本在 `finance-router/.scratch/*`（不进 git）。
 - 服务**必须单实例**（长连接不广播）；停进程用 pidfile（`serve-ctl.sh`），不要 pkill。
 
-## 10. 待定：管理员改动的留痕与对账
+## 10. 留痕与对账：表格 ≡ 链头（**默认不回写**）
 
-> ⚠️ 2026-10-16 用户口径：**管理员不需要改表**（见 §6：存疑由服务直接判「驳回」，
-> 缺件/重复交给管理员在**审批**里处理）。所以这一节的目的从"纠错工作流"缩小成
-> **"发现误改"的安全网**（手滑清掉「流水审批ID」这类会让认行失败）。是否要做、做到哪一档，等拍板。
+用户口径（2026-10-16）：**人工修改也进哈希链；链里存全量版本，最终状态代表表格状态且可复原；
+默认不回写表格**（对账只告警）。
 
-服务看不到多维表格的变更事件，所以只能**对账**发现"人改了什么"：
+### 数据形态
 
-1. 每次 sync 把每行"上次看到的字段值"快照进本地库（新增一张 `review_snapshot`）。
-2. 下次 sync 逐字段 diff → 有差异就写一条改动记录（行、字段、旧值、新值、时间），并在日志里打
-   `⚠ 人工改动 <实例> <字段>: 旧 → 新`；快照随之更新。
-3. 对**服务自有列**（人工审核/已归档/审核时间/发票收集进度）和**键列**，可选 `-apply` 把值改回服务的口径
-   （键列被改坏会让"认行"失败 —— 这正是 docs/36 要的东西）。
-4. 报告入口：`serve -task reconcile [-apply] [-task-dry]`，并在 `-task notify` 的私信里附一句"有 N 处人工改动"。
+| 层 | 表 | 说明 |
+|---|---|---|
+| **真相** | `audit_log`（append-only + 哈希链，`prev_hash`/`row_hash`） | 服务写入与人工改动**同一条链**；每条 detail = `{"changed":[…],"version":{全量字段}}` |
+| **物化** | `review_snapshot`（每行一条，migration 0015） | 链头缓存：`version_hash` + `fields_json` + `chain_id`。**可从链完全重建**，只是加速 diff 与报告 |
 
-> 取舍要人拍板：① 只留痕不自动改回（安全）；② 留痕 + 只对键列自动改回；③ 留痕 + 服务自有列也一并改回。
+链上三种动作：`review_bootstrap`（首次观测，建基线）、`service_write`（服务写表）、
+`human_edit`（对账发现表里与链头不一致 = 人在多维表格里改过）。
+
+### 规范化（否则每次对账都误报）
+
+飞书附件单元格带 `url`/`tmp_url`（签名直链，每次读都不一样且 24h 过期）→ 规范化只保留
+`file_token`+`name` 并按 token 排序；其余字段按 key 排序后序列化。**实测**：连续对账两遍
+34 行，第二遍 0 改动（说明哈希稳定）。
+
+### 什么时候"需要回写"（现在默认都不做，只留痕）
+
+| 情况 | 后果 | 现在怎么办 |
+|---|---|---|
+| 键列被人改/清（核对表「审批实例号/发票号码」、收支表「流水审批ID」、采购申请表 `SourceID`） | 认行失败 → 同一单在表里分叉成两行 | 对账会**告警**（链里留痕）；要修人工跑 `rebuild-review` |
+| 「已归档」被改成 true 但整合表没有副本 | 归档被幂等锚点跳过 → 永远进不了整合表 | 同上 |
+| 「核对结果」被人改成「一致」 | `AutoApproveIfClean` **读的是表里这一列** → 可能自动同意审批（钱出去） | 对账会告警；根治方案见 §11 |
+| 「审核备注」/业务列被改 | 无（人本来就该写备注） | **不动**，只留痕 |
+
+### 命令
+
+```bash
+bin/serve -task reconcile [-instance X] [-task-dry]   # 全表对账：记人工改动 + 校验哈希链
+bin/serve -task review-history -instance X|-row <id>  # 版本历史（每版改了哪些字段）
+bin/serve -task rebuild-review [-instance X] [-task-apply]  # ★灾难复原★ 用链头写回（默认只打印）
+```
+
+链校验：`VerifyChain` 从头重算 `row_hash`；**唯一豁免**是 migrations/0011 塞的那条
+`row_hash='migration-0011'` 配置改名记录（不是哈希，当作链起点）。断链 = 有人把
+db 文件拷出去改过（app 层改不了：触发器禁止 `audit_log` 的 UPDATE/DELETE）。
+
+## 11. 待拍板：自动通过与归档的判据要不要改成"读链头"
+
+现在 `AutoApproveIfClean`（全部行一致 → 自动同意审批）与 `RunArchive`（人工审核=通过 且 未归档 → 归档）
+都是**读多维表格里的列**。按"链 = 真相"的口径，它们应该读本地链头/DB —— 否则人（或任何有表权限的
+自动化）改一下那两列就能影响"自动通过审批"和归档。改动不大，但会改变现有行为，所以要单独拍板。

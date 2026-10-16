@@ -450,19 +450,9 @@ func (d *DB) DeptName(ctx context.Context, openDeptID string) (string, bool, err
 
 // ── 审计（append-only + 哈希链）────────────────────────────────
 
-// audit 追加一条审计记录，并把上一条的哈希串进来（哈希链）。
+// audit 追加一条审计记录（服务动作），哈希链由 appendChain 统一算。
 func (d *DB) audit(ctx context.Context, entityID, action, detail string) error {
-	var prev string
-	_ = d.sql.QueryRowContext(ctx,
-		`SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&prev)
-	at := now()
-	row := fmt.Sprintf("%s|%s|%s|%s|%s", at, entityID, action, detail, prev)
-
-	// 纯 Go 实现，避免引入额外依赖
-	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO audit_log(at, actor, entity, entity_id, action, detail, row_hash, prev_hash)
-		VALUES (?,?,?,?,?,?,?,?)`,
-		at, "system", "submission", entityID, action, detail, sha256Hex(row), prev)
+	_, err := d.appendChain(ctx, "system", "submission", entityID, action, detail)
 	return err
 }
 

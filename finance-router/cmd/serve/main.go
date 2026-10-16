@@ -121,9 +121,13 @@ func main() {
 				"  sync-progress 对账补写：发票单已通过 → 流水行「发票收集进度」=已通过\n"+
 				"  balance-notice 补发「项目组余额」私信（需 -instance；配 -to 只发给自己测试）\n"+
 				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）\n"+
-				"  unsuppress    配合 -instance：忘掉「这单的核对行被人删过」，下次 sync 会重建")
+				"  unsuppress    配合 -instance：忘掉「这单的核对行被人删过」，下次 sync 会重建\n"+
+				"  reconcile     对账：人工改动留痕 + 校验哈希链（默认写链；不回写表格）\n"+
+				"  review-history 配合 -instance/-row：打印某行/某实例的版本历史\n"+
+				"  rebuild-review ★灾难复原★ 用链头把核对表写回（默认只打印，-task-apply 才真写）")
 		taskForce = flag.Bool("task-force", false, "配合 -task regroup：连已有分组一起重算")
 		taskDry   = flag.Bool("task-dry", false, "配合 -task：只打印，不写库/不写表")
+		taskApply = flag.Bool("task-apply", false, "配合 -task rebuild-review：真的把链头写回表格")
 		// balance-notice 专用（机器人上没有 Go，只能靠这个二进制补发/自测）
 		taskInstance = flag.String("instance", "", "配合 -task balance-notice：采购实例 code")
 		taskTo       = flag.String("to", "",
@@ -147,7 +151,7 @@ func main() {
 	// 一次性运维任务：**在开库之前**分流，避免同时开两个连接。
 	// 机器人上没装 Go，这些运维动作只能由这个二进制自己提供。
 	if *task != "" {
-		if err := runTask(*task, *cfgPath, *taskForce, *taskDry, *taskInstance, *taskTo); err != nil {
+		if err := runTask(*task, *cfgPath, *taskForce, *taskDry, *taskApply, *taskInstance, *taskTo); err != nil {
 			fmt.Fprintf(os.Stderr, "\n✗ %v\n", err)
 			os.Exit(1)
 		}
@@ -1054,7 +1058,7 @@ var _ = lark.NewClient
 // 为什么放在 serve 里：机器人上**没有 Go**，只有这个编译好的二进制。
 // 没有这条路径，任何回填（分组规则改了、元信息列后加）都只能靠
 // "把库拷回来改完再拷回去"，既麻烦又容易出错。
-func runTask(task, cfgPath string, force, dry bool, instance, to string) error {
+func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) error {
 	switch task {
 	case "refresh-meta":
 		return pipeline.RefreshMeta(cfgPath, dry)
@@ -1091,6 +1095,12 @@ func runTask(task, cfgPath string, force, dry bool, instance, to string) error {
 		return pipeline.PurgeAll(cfgPath, dry)
 	case "unsuppress":
 		return pipeline.UnsuppressReviewRows(cfgPath, instance, dry)
+	case "reconcile":
+		return pipeline.RunReviewReconcile(cfgPath, instance, dry)
+	case "review-history":
+		return pipeline.RunReviewHistory(cfgPath, instance, 200)
+	case "rebuild-review":
+		return pipeline.RebuildReview(cfgPath, instance, apply)
 	default:
 		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress）", task)
 	}

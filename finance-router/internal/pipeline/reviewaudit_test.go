@@ -1,0 +1,94 @@
+package pipeline
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// 附件的 url/tmp_url 每次读都不一样（签名直链，24h 过期）—— 规范化必须把它们丢掉，
+// 否则每次对账都会把整行误报成"人工改动"。
+func TestNormalizeReviewFieldsIgnoresSignedURL(t *testing.T) {
+	a := map[string]json.RawMessage{
+		"发票": json.RawMessage(`[{"file_token":"tok1","name":"a.pdf","size":1,"url":"https://x?sig=AAA","tmp_url":"https://x?sig=111"}]`),
+	}
+	b := map[string]json.RawMessage{
+		"发票": json.RawMessage(`[{"file_token":"tok1","name":"a.pdf","size":1,"url":"https://x?sig=BBB","tmp_url":"https://x?sig=222"}]`),
+	}
+	ha, hb := FieldsHash(NormalizeReviewFields(a)), FieldsHash(NormalizeReviewFields(b))
+	if ha != hb {
+		t.Fatalf("签名直链变了不该改哈希：%s vs %s", ha, hb)
+	}
+	// 换一张图（file_token 变）必须变
+	c := map[string]json.RawMessage{
+		"发票": json.RawMessage(`[{"file_token":"tok2","name":"a.pdf"}]`),
+	}
+	if FieldsHash(NormalizeReviewFields(c)) == ha {
+		t.Fatal("换了附件必须改哈希")
+	}
+}
+
+// 多张附件的顺序不同 = 同一批图（按 token 排序后一致）。
+func TestNormalizeAttachmentsOrderIndependent(t *testing.T) {
+	a := map[string]json.RawMessage{"付款记录": json.RawMessage(`[{"file_token":"b"},{"file_token":"a"}]`)}
+	b := map[string]json.RawMessage{"付款记录": json.RawMessage(`[{"file_token":"a"},{"file_token":"b"}]`)}
+	if FieldsHash(NormalizeReviewFields(a)) != FieldsHash(NormalizeReviewFields(b)) {
+		t.Fatal("同一批附件、顺序不同 → 应视为相同")
+	}
+}
+
+// 逐字段 diff：只报真正变了的列，旧/新值可读。
+func TestDiffFields(t *testing.T) {
+	oldF := map[string]any{"核对结果": "缺件", "图读金额(元)": float64(701), "发票号码": "26952"}
+	newF := map[string]any{"核对结果": "存疑", "图读金额(元)": float64(701), "发票号码": "26952"}
+	ch := DiffFields(oldF, newF)
+	if len(ch) != 1 || ch[0].Field != "核对结果" {
+		t.Fatalf("应只报「核对结果」一处，得到 %+v", ch)
+	}
+	if ch[0].Old != `"缺件"` || ch[0].New != `"存疑"` {
+		t.Fatalf("旧/新值不对：%+v", ch[0])
+	}
+	// 新增字段也算改动；空值被规范化掉
+	ch = DiffFields(map[string]any{}, map[string]any{"审批实例号": "X"})
+	if len(ch) != 1 || ch[0].Old != "" {
+		t.Fatalf("新增字段应报一处、旧值为空：%+v", ch)
+	}
+}
+
+// 链接字段（关联采购审批号）留 link+text，纯空对象算空。
+func TestNormalizeLinkAndEmpty(t *testing.T) {
+	m := NormalizeReviewFields(map[string]json.RawMessage{
+		"申请编号": json.RawMessage(`{"link":"https://x/instanceId%3DAAA","text":"202609290001"}`),
+		"空列":   json.RawMessage(`{"link":"","text":""}`),
+		"空串":   json.RawMessage(`""`),
+		"空数组":  json.RawMessage(`[]`),
+		"null": json.RawMessage(`null`),
+	})
+	if _, ok := m["空列"]; ok {
+		t.Error("空链接对象应被丢掉")
+	}
+	if _, ok := m["空串"]; ok {
+		t.Error("空串应被丢掉")
+	}
+	if _, ok := m["空数组"]; ok {
+		t.Error("空数组应被丢掉")
+	}
+	if _, ok := m["null"]; ok {
+		t.Error("null 应被丢掉")
+	}
+	link, ok := m["申请编号"].(map[string]any)
+	if !ok || link["text"] != "202609290001" || link["link"] == "" {
+		t.Fatalf("链接字段应保留 link+text，得到 %#v", m["申请编号"])
+	}
+}
+
+// 规范化后的全量 JSON 必须稳定（key 有序），否则链里的版本没法比。
+func TestCanonicalJSONStable(t *testing.T) {
+	a := map[string]any{"b": float64(1), "a": "x"}
+	b := map[string]any{"a": "x", "b": float64(1)}
+	if CanonicalJSON(a) != CanonicalJSON(b) {
+		t.Fatalf("key 顺序不同应产生同一 JSON：%s vs %s", CanonicalJSON(a), CanonicalJSON(b))
+	}
+	if got := CanonicalJSON(map[string]any{"a": "x"}); got != `{"a":"x"}` {
+		t.Fatalf("JSON 形态变了：%s", got)
+	}
+}

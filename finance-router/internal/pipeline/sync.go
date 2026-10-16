@@ -130,6 +130,8 @@ func RunSync(opts SyncOptions) error {
 	}
 	fmt.Printf("表中已有 %d 条\n\n", len(existing))
 
+	obs := &ReviewRowObserver{DB: db, Cfg: cfg, Quiet: true}
+
 	var created, updated, skipped, failed, keptDeleted int
 	for i, inst := range insts {
 		code := inst.Sub.InstanceCode
@@ -175,6 +177,13 @@ func RunSync(opts SyncOptions) error {
 				legacy.Taken = true
 				byKey[rowKey(code, "")] = legacy
 			}
+			// ★ 对账：表里现值 vs 链头 —— 不一样就是人在多维表格里改过（写链留痕，不回写表）。
+			if obs != nil && recID != "" {
+				if _, err := obs.Observe(ctx, recID, code, old.Fields); err != nil {
+					fmt.Printf("  ⚠ %s 对账留痕失败（不影响同步）: %v\n", short(code), err)
+				}
+			}
+
 			if recID == "" && adminDeleted {
 				// 人删过的实例：不补行（每一行都别补），但还是把状态说清楚。
 				keptDeleted++
@@ -268,6 +277,17 @@ func RunSync(opts SyncOptions) error {
 					continue
 				}
 				updated++
+				if obs != nil {
+					written := map[string]json.RawMessage{}
+					for k, v := range fields {
+						if b, err := json.Marshal(v); err == nil {
+							written[k] = b
+						}
+					}
+					if err := obs.NoteServiceWrite(ctx, recID, code, written); err != nil {
+						fmt.Printf("  ⚠ %s 记录服务写入失败: %v\n", short(code), err)
+					}
+				}
 				fmt.Printf("  ~ %s #%d 已更新  %s\n", short(code), row.GroupIdx, row.title())
 				continue
 			}
@@ -286,6 +306,17 @@ func RunSync(opts SyncOptions) error {
 			}
 			created++
 			keep(id)
+			if obs != nil {
+				written := map[string]json.RawMessage{}
+				for k, v := range fields {
+					if b, err := json.Marshal(v); err == nil {
+						written[k] = b
+					}
+				}
+				if err := obs.NoteServiceWrite(ctx, id, code, written); err != nil {
+					fmt.Printf("  ⚠ %s 记录新建行失败: %v\n", short(code), err)
+				}
+			}
 			fmt.Printf("  ✓ %s #%d record=%s  %s\n", short(code), row.GroupIdx, id, row.title())
 		}
 
@@ -1114,6 +1145,7 @@ func PurgeInstance(ctx context.Context, cfg *config.Config, instanceCode string)
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 	total := 0
 	var errs []string
+	var purged []string // 被删掉的核对行 record_id（链头缓存要一起清）
 	// 两张表都要清；旧配置里只有 feishu.bitable.tables.{submission,integrated} 的走兜底。
 	for _, key := range []string{"review", "integrated"} {
 		at, id := "", ""
@@ -1140,7 +1172,19 @@ func PurgeInstance(ctx context.Context, cfg *config.Config, instanceCode string)
 				errs = append(errs, fmt.Sprintf("%s 删除 record=%s: %v", key, r.RecordID, err))
 				continue
 			}
+			if key == "review" {
+				purged = append(purged, r.RecordID)
+			}
 			total++
+		}
+	}
+	// 链头缓存跟着删：否则这一行以后被重建时，旧链头会让首次对账误报"人工改动"。
+	if len(purged) > 0 {
+		if db, derr := store.Open(cfg.Paths.DB); derr == nil {
+			if _, derr := db.DeleteReviewSnapshots(ctx, purged); derr != nil {
+				errs = append(errs, fmt.Sprintf("清链头缓存: %v", derr))
+			}
+			_ = db.Close()
 		}
 	}
 	if len(errs) > 0 {
