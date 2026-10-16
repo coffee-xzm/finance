@@ -170,9 +170,21 @@ func RunSync(opts SyncOptions) error {
 						fields[cfg.Field(config.BaseReview, "explain")] = strings.TrimSpace(s + " " + notifiedMark)
 					}
 				}
+				// 本次算出来的判定与说明（blankOnly 之后可能被剔掉，所以先抓下来）
+				verdictHdr := cfg.Field(config.BaseReview, "verdict")
+				explainHdr := cfg.Field(config.BaseReview, "explain")
+				newVerdict, _ := fields[verdictHdr].(string)
+				newExplain, _ := fields[explainHdr].(string)
 				// ★ 只填空单元格：目标单元格已有值 → 不写。
 				//   顺带解决了两个老毛病：附件不再每次重传；已归档不会被写回 false。
 				fields = blankOnly(cfg, old.Fields, fields, serviceOwnedSet(cfg))
+				// ★ 「核对结果」是**服务算出来的**结论（人表态的是「人工审核」/「审核备注」）：
+				//   它不该被"只填空"锁死 —— 否则"代建单当时缺件 / 本人补齐后重抽"
+				//   这一路永远改不掉表里的旧结论（实测 2026-10-16：材料齐了、表里还说缺件，
+				//   而且它会一直挂在"需人工"里）。
+				//   判定变了 → 差异说明一起改，免得出现"存疑 + 说明写着缺件"的自相矛盾；
+				//   判定没变 → 差异说明按"只填空"（不抹掉人在里面留的字）。
+				mergeVerdict(fields, old.Verdict, newVerdict, newExplain, verdictHdr, explainHdr)
 				// 「人还没表态（空/待审）且该行核对一致」→ 自动通过。
 				// 这就是 review.auto_pass_clean 的语义：没察觉到错误就不打扰人。
 				if cfg.Review.AutoPass() && (old.Review == "" || old.Review == "待审") &&
@@ -404,6 +416,28 @@ func amountProblem(g *store.DocGroup) string {
 	}
 	return fmt.Sprintf("发票 %s 元，订单/付款合计 %s 元，对不上",
 		yuan(*g.InvoiceTotalCent), yuan(*g.SupportTotalCent))
+}
+
+// mergeVerdict 把"服务算出来的核对结果"合并进待写字段（纯函数，便于单测）。
+//
+// 规则（2026-10-16 加）：
+//   - 表里的核对结果与本次计算不一致 → **照本次写**（它是机器结论，
+//     人表态的列是「人工审核」/「审核备注」，已由 humanFields 保护）。
+//     不写的后果：代建单当时算「缺件」、本人补齐材料后重抽，表里永远还是「缺件」
+//     （而且那一行会永远挂在"需人工"里，实测踩到）。
+//   - 判定**变了**才连差异说明一起改：否则会出现"存疑 + 说明写着缺件"的自相矛盾；
+//     判定没变时两列都不动，免得抹掉人在差异说明里留的字（以及 notify 的「已通知」标记）。
+func mergeVerdict(fields map[string]any, oldVerdict, newVerdict, newExplain, verdictHdr, explainHdr string) {
+	newVerdict = strings.TrimSpace(newVerdict)
+	// 没算出判定（不该发生）或表里已经是这个判定 → 什么都不写：
+	// 保住"没有变化就跳过更新"（否则每同步一次都要 PATCH 一遍全表）。
+	if newVerdict == "" || strings.EqualFold(strings.TrimSpace(oldVerdict), newVerdict) {
+		return
+	}
+	fields[verdictHdr] = newVerdict
+	if s := strings.TrimSpace(newExplain); s != "" {
+		fields[explainHdr] = s
+	}
 }
 
 // explainRow 生成给人看的差异说明；技术细节（哈希/模型/置信度）不进表。
