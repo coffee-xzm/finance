@@ -142,6 +142,10 @@ func RunSync(opts SyncOptions) error {
 		// 不再重建（把 review_record_ids 清空即可恢复）。
 		adminDeleted := reviewRowsDeleted(inst.Sub.ReviewRecordIDs, present)
 
+		// 流水侧付款截图：本实例按需取一次（见 ledgerpay.go）
+		var ledgerPay []ledgerPaySource
+		ledgerTried := false
+
 		// 本实例在表里"现在活着"的行：旧 id 还活着要留着，新写/新建的继续追加。
 		ids := make([]string, 0, len(inst.Sub.ReviewRecordIDs)+len(rows))
 		seenID := map[string]bool{}
@@ -189,6 +193,32 @@ func RunSync(opts SyncOptions) error {
 				failed++
 				fmt.Printf("  ✗ %s #%d 组装失败: %v\n", short(code), row.GroupIdx, err)
 				continue
+			}
+
+			// ★ 付款记录的第二条来源：**流水侧**（用户 2026-10-16 口径：
+			//   「这种要从流水表、流水收集同步」）。
+			//   本行没有付款证据时，去收支表「🔗 付款/收款截图」/ 流水登记单「转账截图」
+			//   取图填进这一格（见 ledgerpay.go）。写完交给下面的 blankOnly：
+			//   格子里已经有图 → 不会覆盖。
+			paymentHdr := cfg.Field(config.BaseReview, "payment_att")
+			if row.OnlyRow && paymentHdr != "" {
+				if _, has := fields[paymentHdr]; !has {
+					if !ledgerTried {
+						ledgerTried = true
+						ledgerPay = findLedgerPay(ctx, cfg, client, db, inst)
+					}
+					if len(ledgerPay) > 0 && dryRun {
+						fmt.Printf("  ⊕ %s（dry-run）流水侧有 %d 张付款截图可补（%s）\n",
+							short(code), len(ledgerPay), ledgerPay[0].Why)
+					} else if len(ledgerPay) > 0 {
+						if toks := copyLedgerPayments(ctx, client,
+							cfg.Table(config.BaseFlow, "ledger"), appToken, ledgerPay); len(toks) > 0 {
+							fields[paymentHdr] = toks
+							fmt.Printf("  ⊕ %s 付款记录从流水侧补 %d 张（%s）\n",
+								short(code), len(toks), ledgerPay[0].Why)
+						}
+					}
+				}
 			}
 			if recID != "" {
 				// 保留人已做出的判断（通过/驳回），绝不覆盖。

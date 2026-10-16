@@ -114,7 +114,7 @@ func main() {
 			"跑一次性运维任务后退出（机器人上没有 Go，只能靠这个二进制）：\n"+
 				"  refresh-meta  从审批单刷新表单元信息（归属组/是否支付宝/…）\n"+
 				"  regroup       用库里已有证据重算分组\n"+
-				"  sync          按「一张发票一行」落表\n"+
+				"  sync          按「一张发票一行」落表（可配 -instance 只跑一单）\n"+
 				"  archive       把「通过」的行归档进整合表\n"+
 				"  notify        给「待审」的行发私信\n"+
 				"  remind        周期提醒（待提交发票催提交人 / 收支表缺字段汇总）\n"+
@@ -1061,7 +1061,9 @@ func runTask(task, cfgPath string, force, dry bool, instance, to string) error {
 	case "regroup":
 		return pipeline.Regroup(cfgPath, force, dry)
 	case "sync":
-		return pipeline.RunSync(pipeline.SyncOptions{CfgPath: cfgPath, DryRun: dry, Update: true})
+		return pipeline.RunSync(pipeline.SyncOptions{
+			CfgPath: cfgPath, DryRun: dry, Update: true, Only: instance,
+		})
 	case "archive":
 		return pipeline.RunArchive(pipeline.ArchiveOptions{CfgPath: cfgPath, DryRun: dry})
 	case "notify":
