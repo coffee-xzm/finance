@@ -78,7 +78,7 @@ const submissionCols = `instance_code, approval_code, approval_name, status,
 	amount_cent, tax_cent, invoice_date, seller, verdict,
 	applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
 	dachuang, remark, form_problem, leftover_json, applicant_oid,
-	purchase_approval_no, dup_owner, form_fingerprint`
+	purchase_approval_no, dup_owner, form_fingerprint, review_record_ids`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的公共部分。
 type rowScanner interface {
@@ -87,7 +87,7 @@ type rowScanner interface {
 
 func scanSubmission(sc rowScanner) (Submission, error) {
 	var s Submission
-	var deptsJSON, leftoverJSON string
+	var deptsJSON, leftoverJSON, reviewIDsJSON string
 	// 注意：invoice_date 在 schema 里可空（历史行没有发票日期），
 	// 直接 Scan 进 string 会报 "converting NULL to string is unsupported"。
 	var invoiceDate sql.NullString
@@ -96,13 +96,14 @@ func scanSubmission(sc rowScanner) (Submission, error) {
 		&s.FundSource, &s.AmountCent, &s.TaxCent, &invoiceDate, &s.Seller, &s.Verdict,
 		&s.Applink, &s.StartTimeMS, &s.ApplicantDeptID, &deptsJSON, &s.IsAlipay,
 		&s.Dachuang, &s.Remark, &s.FormProblem, &leftoverJSON,
-		&s.ApplicantOID, &s.PurchaseApprovalNo, &s.DupOwner, &s.FormFingerprint)
+		&s.ApplicantOID, &s.PurchaseApprovalNo, &s.DupOwner, &s.FormFingerprint, &reviewIDsJSON)
 	if err != nil {
 		return s, err
 	}
 	s.InvoiceDate = invoiceDate.String
 	s.Departments = parseList(deptsJSON)
 	s.Leftover = parseList(leftoverJSON)
+	s.ReviewRecordIDs = parseList(reviewIDsJSON)
 	return s, nil
 }
 
@@ -156,6 +157,19 @@ func (d *DB) FormFingerprintOf(ctx context.Context, instanceCode string) (string
 		return "", false, err
 	}
 	return fp, true, nil
+}
+
+// SetReviewRecordIDs 记下"本实例在「报销核对」里写过哪些行"（见 migrations/0014）。
+//
+// 空列表 = 清掉记录（下次 sync 会照常重建那一行）—— 这是"人工删错了要恢复"的开关。
+func (d *DB) SetReviewRecordIDs(ctx context.Context, instanceCode string, ids []string) error {
+	if instanceCode == "" {
+		return nil
+	}
+	_, err := d.sql.ExecContext(ctx,
+		`UPDATE submission SET review_record_ids=?, updated_at=? WHERE instance_code=?`,
+		jsonList(ids), now(), instanceCode)
+	return err
 }
 
 // EvidenceOf 读出某实例的全部证据行（含本地图路径与配对键）。

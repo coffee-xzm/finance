@@ -120,7 +120,8 @@ func main() {
 				"  remind        周期提醒（待提交发票催提交人 / 收支表缺字段汇总）\n"+
 				"  sync-progress 对账补写：发票单已通过 → 流水行「发票收集进度」=已通过\n"+
 				"  balance-notice 补发「项目组余额」私信（需 -instance；配 -to 只发给自己测试）\n"+
-				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）")
+				"  purge-all     ★危险★ 清空本地库 + 核对/整合表的全部行（先自动备份）\n"+
+				"  unsuppress    配合 -instance：忘掉「这单的核对行被人删过」，下次 sync 会重建")
 		taskForce = flag.Bool("task-force", false, "配合 -task regroup：连已有分组一起重算")
 		taskDry   = flag.Bool("task-dry", false, "配合 -task：只打印，不写库/不写表")
 		// balance-notice 专用（机器人上没有 Go，只能靠这个二进制补发/自测）
@@ -1086,7 +1087,9 @@ func runTask(task, cfgPath string, force, dry bool, instance, to string) error {
 		})
 	case "purge-all":
 		return pipeline.PurgeAll(cfgPath, dry)
+	case "unsuppress":
+		return pipeline.UnsuppressReviewRows(cfgPath, instance, dry)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress）", task)
 	}
 }

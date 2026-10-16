@@ -159,6 +159,10 @@ type Submission struct {
 	// 只用来判断"本人在代建之后有没有补/换过附件"：指纹变了就重抽，
 	// 与"本地有没有证据"无关 —— 后者正是 2026-10-16 那两行僵尸「缺件」的成因。
 	FormFingerprint string
+	// ReviewRecordIDs 是本实例在「报销核对」表里写过的行 record_id（见 migrations/0014）。
+	// 用途只有一个：**区分"人删了"与"当初没写成功"** —— 有历史 id 而表里一个都不在
+	// = 管理员删的（用户口径：删掉的就是有问题不用填的）→ 不再重建。
+	ReviewRecordIDs []string
 }
 
 // VerdictDuplicate 是"审出重复"时写进「核对结果」的字面量（2026-10-12 用户口径）。
@@ -222,14 +226,15 @@ func (e *DupError) Error() string {
 func upsertSubmissionTx(ctx context.Context, tx *sql.Tx, s Submission, t string) error {
 	deptsJSON := jsonList(s.Departments)
 	leftoverJSON := jsonList(s.Leftover)
+	reviewIDsJSON := jsonList(s.ReviewRecordIDs)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO submission (instance_code, approval_code, approval_name, status,
 			applicant, applicant_dept, material_type, material_name, buyer, fund_source,
 			amount_cent, tax_cent, invoice_date, seller, verdict, first_seen_at, updated_at,
 			applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
 			dachuang, remark, form_problem, leftover_json, applicant_oid,
-			purchase_approval_no, dup_owner, form_fingerprint)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			purchase_approval_no, dup_owner, form_fingerprint, review_record_ids)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(instance_code) DO UPDATE SET
 			status=excluded.status, applicant=excluded.applicant,
 			applicant_dept=excluded.applicant_dept,
@@ -249,13 +254,16 @@ func upsertSubmissionTx(ctx context.Context, tx *sql.Tx, s Submission, t string)
 			-- 空串不清掉已有指纹：写 submission 的路径不止抽取一条
 			-- （见 UpdateSubmissionMeta / SetSubmissionStatus），不能被顺手抹掉。
 			form_fingerprint=CASE WHEN excluded.form_fingerprint <> ''
-				THEN excluded.form_fingerprint ELSE form_fingerprint END`,
+				THEN excluded.form_fingerprint ELSE form_fingerprint END,
+			-- 同理：抽取路径不知道"表里写过哪些行"，空值不能把已有 id 抹掉。
+			review_record_ids=CASE WHEN excluded.review_record_ids <> ''
+				THEN excluded.review_record_ids ELSE review_record_ids END`,
 		s.InstanceCode, s.ApprovalCode, s.ApprovalName, s.Status,
 		s.Applicant, s.ApplicantDept, s.MaterialType, s.MaterialName, s.Buyer, s.FundSource,
 		s.AmountCent, s.TaxCent, s.InvoiceDate, s.Seller, s.Verdict, t, t,
 		s.Applink, s.StartTimeMS, s.ApplicantDeptID, deptsJSON, s.IsAlipay,
 		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON, s.ApplicantOID,
-		s.PurchaseApprovalNo, s.DupOwner, s.FormFingerprint); err != nil {
+		s.PurchaseApprovalNo, s.DupOwner, s.FormFingerprint, reviewIDsJSON); err != nil {
 		return fmt.Errorf("写入 submission: %w", err)
 	}
 	return nil

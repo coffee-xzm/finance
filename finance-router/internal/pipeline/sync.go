@@ -123,15 +123,39 @@ func RunSync(opts SyncOptions) error {
 		return fmt.Errorf("读取已有记录失败: %w", err)
 	}
 	byKey := map[string]existingRow{}
+	present := map[string]bool{} // 表里现存的 record_id（判"人删了"用，见 migrations/0014）
 	for _, r := range existing {
 		byKey[rowKey(r.Code, r.InvoiceNo)] = r
+		present[r.RecordID] = true
 	}
 	fmt.Printf("表中已有 %d 条\n\n", len(existing))
 
-	var created, updated, skipped, failed int
+	var created, updated, skipped, failed, keptDeleted int
 	for i, inst := range insts {
 		code := inst.Sub.InstanceCode
 		rows := plans[i]
+
+		// ★ 管理员手工删掉的行 = 有问题、不用填的行（2026-10-16 用户口径）。
+		//
+		// 本地库只知道自己有这单，分不清"表里那行被人删了"和"当初就没写成功"；
+		// review_record_ids 记着我们写过的行，于是：有历史 id 而表里一个都不在 → 人删的。
+		// 不再重建（把 review_record_ids 清空即可恢复）。
+		adminDeleted := reviewRowsDeleted(inst.Sub.ReviewRecordIDs, present)
+
+		// 本实例在表里"现在活着"的行：旧 id 还活着要留着，新写/新建的继续追加。
+		ids := make([]string, 0, len(inst.Sub.ReviewRecordIDs)+len(rows))
+		seenID := map[string]bool{}
+		keep := func(id string) {
+			if id != "" && !seenID[id] {
+				seenID[id] = true
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range inst.Sub.ReviewRecordIDs {
+			if present[id] {
+				keep(id)
+			}
+		}
 
 		// 旧表里"只有实例号、没有发票号码"的行：接管给本实例的**第一行**，
 		// 免得升级后凭空多出一行重复记录。
@@ -147,6 +171,14 @@ func RunSync(opts SyncOptions) error {
 				legacy.Taken = true
 				byKey[rowKey(code, "")] = legacy
 			}
+			if recID == "" && adminDeleted {
+				// 人删过的实例：不补行（每一行都别补），但还是把状态说清楚。
+				keptDeleted++
+				fmt.Printf("  ⊘ %s #%d 核对行已被人工删除 → 不再重建（要恢复请清空本地 review_record_ids）\n",
+					short(code), row.GroupIdx)
+				continue
+			}
+			keep(recID)
 
 			if recID != "" && !update {
 				skipped++
@@ -223,12 +255,62 @@ func RunSync(opts SyncOptions) error {
 				continue
 			}
 			created++
+			keep(id)
 			fmt.Printf("  ✓ %s #%d record=%s  %s\n", short(code), row.GroupIdx, id, row.title())
+		}
+
+		// 记下"这单在表里现在有哪些行"：下次才知道"表里一行都不剩"是人删的
+		// （见 migrations/0014）。空列表也要写 —— 那是"恢复重建"的开关。
+		if !dryRun && !sameStrings(ids, inst.Sub.ReviewRecordIDs) {
+			if err := db.SetReviewRecordIDs(ctx, code, ids); err != nil {
+				fmt.Printf("  ⚠ %s 记录核对行 id 失败（下次可能误判为「人删了」）: %v\n", short(code), err)
+			}
 		}
 	}
 
-	fmt.Printf("\n完成：新增 %d，更新 %d，跳过 %d，失败 %d\n", created, updated, skipped, failed)
+	fmt.Printf("\n完成：新增 %d，更新 %d，跳过 %d，失败 %d", created, updated, skipped, failed)
+	if keptDeleted > 0 {
+		fmt.Printf("（另有 %d 行因「核对行被人工删除」不再重建）", keptDeleted)
+	}
+	fmt.Println()
 	return nil
+}
+
+// reviewRowsDeleted 判断"本地记着我们写过行、但表里一行都不剩" —— 那就是**人删的**。
+//
+// 用户口径（2026-10-16）：管理员手工删掉的行 = 有问题、不用填的行。
+// 反过来"本地没有历史 id"表示当初没写成功（如 10-05 那批 UserFieldConvFail），
+// 那种该补，不能当成"人删了"。
+func reviewRowsDeleted(stored []string, present map[string]bool) bool {
+	if len(stored) == 0 {
+		return false
+	}
+	for _, id := range stored {
+		if present[id] {
+			return false // 还有活着的行 → 不是"整单被删"
+		}
+	}
+	return true
+}
+
+// sameStrings 比较两个 id 列表（顺序无关）。列表很短（一单几行），直接 O(n²)。
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		found := false
+		for _, y := range b {
+			if x == y {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // ────────────────────────── 行规划 ──────────────────────────
@@ -1105,5 +1187,52 @@ func runRecheck(cfgPath string, dryRun bool) error {
 		fmt.Printf("  ✓ %s %s 已自动通过\n", short(row.Code), shortTail(row.InvoiceNo, 6))
 	}
 	fmt.Printf("\n完成：补正 %d 行\n", fixed)
+	return nil
+}
+
+// UnsuppressReviewRows 忘掉"这单的核对行被人删过"：清空本地记的 record_id，
+// 下次 sync 就会（按本地库）重建那一行。
+//
+// 什么时候用：管理员删错了、或那单后来补齐材料要重新入表。
+// 命令行：`serve -task unsuppress -instance <实例code>`（可加 -task-dry 先看）。
+func UnsuppressReviewRows(cfgPath, instance string, dryRun bool) error {
+	if instance == "" {
+		return fmt.Errorf("unsuppress 需要 -instance <实例code>")
+	}
+	if cfgPath == "" {
+		p, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		cfgPath = p
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	insts, err := db.SyncInstanceOne(ctx, instance)
+	if err != nil {
+		return err
+	}
+	if len(insts) == 0 {
+		return fmt.Errorf("本地库里没有实例 %s", short(instance))
+	}
+	old := insts[0].Sub.ReviewRecordIDs
+	fmt.Printf("实例 %s 本地记的核对行: %v\n", short(instance), old)
+	if dryRun {
+		fmt.Println("（dry-run：不写库）")
+		return nil
+	}
+	if err := db.SetReviewRecordIDs(ctx, instance, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ 已清空 → 下次 `-task sync` 会重建该实例的行\n")
 	return nil
 }

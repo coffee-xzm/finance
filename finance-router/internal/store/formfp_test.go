@@ -67,3 +67,41 @@ func TestFormFingerprintOfUnknown(t *testing.T) {
 		t.Fatalf("未知实例应返回 (\"\", false, nil)，得到 (%q,%v,%v)", got, ok, err)
 	}
 }
+
+// 记下"这单在核对表里写过哪些行"（migrations/0014）：空了要能清、
+// 空值不能反向把已有记录抹掉（抽取路径不知道这些 id）。
+func TestReviewRecordIDsRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	sub := mkSub("INST_RID", "缺件")
+	if err := db.SaveInstance(ctx, sub, nil); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+	if err := db.SetReviewRecordIDs(ctx, "INST_RID", []string{"rec1", "rec2"}); err != nil {
+		t.Fatalf("SetReviewRecordIDs: %v", err)
+	}
+	insts, err := db.SyncInstanceOne(ctx, "INST_RID")
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("SyncInstanceOne: %v len=%d", err, len(insts))
+	}
+	if got := insts[0].Sub.ReviewRecordIDs; len(got) != 2 || got[0] != "rec1" || got[1] != "rec2" {
+		t.Fatalf("读回 = %v，期望 [rec1 rec2]", got)
+	}
+	// 再抽一次（UpdateSubmissionMeta/upsert 都不带这些 id）→ 不能被抹掉
+	if err := db.UpdateSubmissionMeta(ctx, sub); err != nil {
+		t.Fatalf("UpdateSubmissionMeta: %v", err)
+	}
+	if err := db.SaveInstance(ctx, sub, nil); err != nil {
+		t.Fatalf("SaveInstance(2): %v", err)
+	}
+	if insts, _ = db.SyncInstanceOne(ctx, "INST_RID"); len(insts[0].Sub.ReviewRecordIDs) != 2 {
+		t.Fatalf("空值把已有 record id 抹掉了：%v", insts[0].Sub.ReviewRecordIDs)
+	}
+	// 清空 = 恢复重建的开关
+	if err := db.SetReviewRecordIDs(ctx, "INST_RID", nil); err != nil {
+		t.Fatalf("清空: %v", err)
+	}
+	if insts, _ = db.SyncInstanceOne(ctx, "INST_RID"); len(insts[0].Sub.ReviewRecordIDs) != 0 {
+		t.Fatalf("清空后应为空：%v", insts[0].Sub.ReviewRecordIDs)
+	}
+}

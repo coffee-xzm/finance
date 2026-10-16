@@ -348,3 +348,44 @@ func TestMergeVerdict(t *testing.T) {
 		t.Fatalf("没有新判定时不该写，得到 %v", f)
 	}
 }
+
+// ★ 2026-10-16 用户口径：管理员手工删掉的核对行 = 有问题、不用填的行，
+// 全量 sync 不许把它重建回来；但"当初就没写成功"的必须照常补。
+func TestReviewRowsDeleted(t *testing.T) {
+	present := map[string]bool{"recA": true, "recB": true}
+	cases := []struct {
+		name   string
+		stored []string
+		want   bool
+	}{
+		{"没写过 → 该补（10-05 那批写失败的）", nil, false},
+		{"写过、还在 → 正常", []string{"recA"}, false},
+		{"写过、被删了 → 不再重建", []string{"recGone"}, true},
+		{"多行单删掉一行 → 正常（只补缺的那行）", []string{"recA", "recGone"}, false},
+		{"多行单全被删 → 不再重建", []string{"recGone1", "recGone2"}, true},
+	}
+	for _, c := range cases {
+		if got := reviewRowsDeleted(c.stored, present); got != c.want {
+			t.Errorf("%s：reviewRowsDeleted=%v，期望 %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSameStrings(t *testing.T) {
+	cases := []struct {
+		a, b []string
+		want bool
+	}{
+		{nil, nil, true},
+		{[]string{"a"}, []string{"a"}, true},
+		{[]string{"a", "b"}, []string{"b", "a"}, true},
+		{[]string{"a"}, nil, false},
+		{[]string{"a"}, []string{"b"}, false},
+		{[]string{"a", "b"}, []string{"a"}, false},
+	}
+	for _, c := range cases {
+		if got := sameStrings(c.a, c.b); got != c.want {
+			t.Errorf("sameStrings(%v,%v)=%v，期望 %v", c.a, c.b, got, c.want)
+		}
+	}
+}
