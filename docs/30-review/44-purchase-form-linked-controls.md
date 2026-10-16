@@ -19,7 +19,7 @@
 | **项目名称** | radioV2 + `bitableConfig` | 原来是 input，现在也是关联下拉 |
 | **项目审批负责人** | contact（`multi:true, range:[1]`） | 新增 |
 | 费用明细 | fieldList | 子控件改名（见 §3） |
-| 商品图片 | attachmentV2 | 不变 |
+| 商品图片 | attachmentV2 | ~~不变~~ → **次日就变了**：2026-10-14（docs/47）顶层「商品图片」控件被删、挪进「费用明细」子控件并与明细绑定 |
 
 （控件 id 见 `internal/config/dict.go` 的 `Controls[purchase]`，这里不抄真实值 —— 仓库是公开的。）
 

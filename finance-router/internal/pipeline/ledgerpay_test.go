@@ -117,3 +117,13 @@ func TestParseScreenshotCell(t *testing.T) {
 		t.Errorf("空单元格应解析成 0 个，得到 %d", len(a))
 	}
 }
+
+// 老师垫付：钱不是报销人付的 → 连流水侧也别补（与 extract.go 的抽取口径一致）。
+func TestSkipPaymentByFundSource(t *testing.T) {
+	if !skipPaymentByFundSource("老师垫付") || !skipPaymentByFundSource("指导老师垫付") {
+		t.Error("老师垫付/指导老师垫付 应当跳过付款记录")
+	}
+	if skipPaymentByFundSource("流动资金") || skipPaymentByFundSource("个人") || skipPaymentByFundSource("") {
+		t.Error("流动资金/个人/空 不该跳过（流动资金只是「不需要」，有人传就留）")
+	}
+}

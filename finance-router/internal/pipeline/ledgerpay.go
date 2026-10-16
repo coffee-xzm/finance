@@ -62,6 +62,7 @@ type PayQuery struct {
 	Departments  []string
 	AmountCent   *int64
 	PurchaseNo   string
+	FundSource   string
 }
 
 // PayQueryOf 从本地库的一行 submission 构造查询条件。
@@ -71,12 +72,20 @@ func PayQueryOf(sub store.Submission) PayQuery {
 		Departments:  sub.Departments,
 		AmountCent:   sub.AmountCent,
 		PurchaseNo:   sub.PurchaseApprovalNo,
+		FundSource:   sub.FundSource,
 	}
 }
 
 // findLedgerPay 给一张发票单找"流水侧的付款截图"；找不到返回 nil（不猜）。
 func findLedgerPay(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	db *store.DB, q PayQuery) []ledgerPaySource {
+
+	// ★ 资金来源 = 老师垫付 → **连流水侧也别补**（与抽取阶段同一条口径：
+	//   钱不是从报销人账户走的，付款截图既无意义也不一定拿得到，见 extract.go）。
+	//   只由专项资金（非个人垫付）走这条路。
+	if skipPaymentByFundSource(q.FundSource) {
+		return nil
+	}
 
 	flow, ok := cfg.Base(config.BaseFlow)
 	tableID := cfg.Table(config.BaseFlow, "ledger")
@@ -162,6 +171,14 @@ func payFromLedgerRow(ctx context.Context, cfg *config.Config, c *feishu.Client,
 		})
 	}
 	return out
+}
+
+// skipPaymentByFundSource 判断这张单要不要"忽略付款记录"。
+//
+// 表单原文：「流动资金和老师垫付不需要付款记录，付款记录随便传什么都行」；
+// 抽取阶段只对**老师垫付**硬跳过（流动资金仍会收，有人传就留）。
+func skipPaymentByFundSource(fundSource string) bool {
+	return strings.Contains(fundSource, "老师垫付")
 }
 
 // pickLedgerPayRow 按可靠度挑一行：先按采购申请编号，再退到（项目组 + 金额）唯一命中。
