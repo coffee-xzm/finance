@@ -205,7 +205,7 @@ func RunSync(opts SyncOptions) error {
 				if _, has := fields[paymentHdr]; !has {
 					if !ledgerTried {
 						ledgerTried = true
-						ledgerPay = findLedgerPay(ctx, cfg, client, db, inst)
+						ledgerPay = findLedgerPay(ctx, cfg, client, db, PayQueryOf(inst.Sub))
 					}
 					if len(ledgerPay) > 0 && dryRun {
 						fmt.Printf("  ⊕ %s（dry-run）流水侧有 %d 张付款截图可补（%s）\n",

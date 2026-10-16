@@ -56,9 +56,27 @@ type ledgerPayRow struct {
 	FlowRaw    string                   // 「流水审批ID」原始值（里面有流水登记实例 code）
 }
 
+// PayQuery 是"给哪张单找流水侧付款截图"的输入（sync 与 archive 共用）。
+type PayQuery struct {
+	InstanceCode string
+	Departments  []string
+	AmountCent   *int64
+	PurchaseNo   string
+}
+
+// PayQueryOf 从本地库的一行 submission 构造查询条件。
+func PayQueryOf(sub store.Submission) PayQuery {
+	return PayQuery{
+		InstanceCode: sub.InstanceCode,
+		Departments:  sub.Departments,
+		AmountCent:   sub.AmountCent,
+		PurchaseNo:   sub.PurchaseApprovalNo,
+	}
+}
+
 // findLedgerPay 给一张发票单找"流水侧的付款截图"；找不到返回 nil（不猜）。
 func findLedgerPay(ctx context.Context, cfg *config.Config, c *feishu.Client,
-	db *store.DB, inst store.SyncInstance) []ledgerPaySource {
+	db *store.DB, q PayQuery) []ledgerPaySource {
 
 	flow, ok := cfg.Base(config.BaseFlow)
 	tableID := cfg.Table(config.BaseFlow, "ledger")
@@ -90,7 +108,7 @@ func findLedgerPay(ctx context.Context, cfg *config.Config, c *feishu.Client,
 
 	// ① 本地库的采购链路：这张发票单是哪个采购开出来的 → 它的流水行
 	if db != nil {
-		if p, ok, _ := db.PurchaseByInvoice(ctx, inst.Sub.InstanceCode); ok && p != nil {
+		if p, ok, _ := db.PurchaseByInvoice(ctx, q.InstanceCode); ok && p != nil {
 			var out []ledgerPaySource
 			for _, id := range p.LedgerRecordIDs {
 				if row, ok := byID[id]; ok {
@@ -104,9 +122,9 @@ func findLedgerPay(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	}
 
 	// ②③ 按申请编号 / 项目组+金额 找那一行
-	group := firstGroup(inst.Sub.Departments, cfg)
-	amount := amountCentOf(inst.Sub.AmountCent)
-	row, why, ok := pickLedgerPayRow(rows, inst.Sub.PurchaseApprovalNo, group, amount)
+	group := firstGroup(q.Departments, cfg)
+	amount := amountCentOf(q.AmountCent)
+	row, why, ok := pickLedgerPayRow(rows, q.PurchaseNo, group, amount)
 	if !ok {
 		return nil
 	}

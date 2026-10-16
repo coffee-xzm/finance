@@ -180,7 +180,7 @@ func RunArchive(opts ArchiveOptions) error {
 		fields := map[string]any{}
 		// 重新上传三张图（跨表不能复用 file_token）
 		if inst := textOfField(r.Fields[cfg.Field(config.BaseReview, "instance_no")]); inst != "" {
-			up := uploadImages(ctx, client, db, appToken, inst, fields)
+			up := uploadImages(ctx, cfg, client, db, appToken, inst, fields)
 			if up == 0 {
 				noAttach++
 			}
@@ -232,7 +232,7 @@ func RunArchive(opts ArchiveOptions) error {
 //  2. **扫 data/extract/files/<实例号>/ 目录** —— 兜底。
 //     迁移之前入库的行 local_png 是空的，但图还在磁盘上，
 //     按文件名前缀（invoice-/order-/payment-）能还原槽位。
-func uploadImages(ctx context.Context, c *feishu.Client, db *store.DB,
+func uploadImages(ctx context.Context, cfg *config.Config, c *feishu.Client, db *store.DB,
 	appToken, instanceCode string, fields map[string]any) int {
 
 	var imgs []localImg
@@ -261,6 +261,26 @@ func uploadImages(ctx context.Context, c *feishu.Client, db *store.DB,
 		prev, _ := fields[im.slot].([]map[string]string)
 		fields[im.slot] = append(prev, map[string]string{"file_token": tok})
 		up++
+	}
+
+	// ★ 付款记录的第二条来源：本地证据里没有付款图时，从**流水侧**补
+	//   （见 ledgerpay.go；用户 2026-10-16 口径）。
+	//   否则"S 从流水侧补进核对表"的那张图，归档副本里又会缺一次
+	//   （本地 evidence 里没有它，uploadImages 自然传不出来 —— 实测 EA990239）。
+	payHdr := cfg.Field(config.BaseReview, "payment_att")
+	if cfg != nil && payHdr != "" {
+		if _, has := fields[payHdr]; !has {
+			if insts, err := db.SyncInstanceOne(ctx, instanceCode); err == nil && len(insts) > 0 {
+				if srcs := findLedgerPay(ctx, cfg, c, db, PayQueryOf(insts[0].Sub)); len(srcs) > 0 {
+					if toks := copyLedgerPayments(ctx, c, cfg.Table(config.BaseFlow, "ledger"),
+						appToken, srcs); len(toks) > 0 {
+						fields[payHdr] = toks
+						up += len(toks)
+						fmt.Printf("  ⊕ 归档：付款记录从流水侧补 %d 张（%s）\n", len(toks), srcs[0].Why)
+					}
+				}
+			}
+		}
 	}
 	return up
 }
@@ -391,7 +411,7 @@ func runRepair(ctx context.Context, cfg *config.Config, c *feishu.Client, db *st
 			continue
 		}
 		fields := map[string]any{}
-		up := uploadImages(ctx, c, db, appToken, inst, fields)
+		up := uploadImages(ctx, cfg, c, db, appToken, inst, fields)
 		if up == 0 {
 			fmt.Printf("  ⚠ %s 本地找不到图，跳过\n", short(inst))
 			continue
