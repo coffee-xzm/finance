@@ -1105,7 +1105,9 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		return pipeline.BackfillPurchaseNo(pipeline.PurchaseNoBackfillOptions{
 			CfgPath: cfgPath, DryRun: dry, Force: force,
 		})
+	case "audit-note":
+		return pipeline.AnnotateFalseHumanEdits(cfgPath, dry)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note）", task)
 	}
 }

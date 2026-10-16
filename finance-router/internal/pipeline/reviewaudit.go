@@ -525,7 +525,155 @@ func RunReviewReconcile(cfgPath, instance string, dryRun bool) error {
 		}
 		fmt.Printf("  %s  %s  %s\n", e.At, short(e.EntityID), strings.Join(fields, "，"))
 	}
+
+	// 链里的**说明**记录（audit_note）：别人读过上面这张"人工改动"列表后，
+	// 需要知道其中哪些其实是误判 —— 说明就在这里补一句。
+	if notes, nerr := db.ChainEntriesByAction(ctx, store.ChainAuditNote, 3); nerr == nil {
+		for _, n := range notes {
+			d := store.ParseReviewChainDetail(n.Detail)
+			if d.Note == "" {
+				continue
+			}
+			fmt.Printf("\n链里有说明（%s）：%s\n", n.At, d.Note)
+		}
+	}
 	return nil
+}
+
+// FalsePositiveCutoff 是"表示形态误判"修好上线的时刻（2026-10-16 19:42）。
+//
+// 在此之前的 `human_edit` 都是同一个值的不同 JSON 写法被判成了改动
+// （见 reviewaudit.go 的 linkOrTextValue 与 docs/current-rules.md §10）。
+const FalsePositiveCutoff = "2026-10-16T19:42:00+08:00"
+
+// AnnotateFalseHumanEdits 是 `serve -task audit-note`：
+// 把"规范化 bug 造成的假 human_edit"在链里**追加一条说明**（声明，不改写历史）。
+//
+// 用追加而不是删除，是因为链的规矩是 append-only：删中间一条会让后面所有行的
+// prev_hash 失效，只能重算——那等于改写历史。这里只写一句"这些是误判"，
+// 历史照样可复现，读报告的人也不会被误导。
+//
+// 判据（两条都满足才算误判，避免把真改动也"赦免"）：
+//  1. 记录时间早于 FalsePositiveCutoff；
+//  2. 每处改动里 Old/New 至少有一边带 JSON 信封（含 "text" 或 "link"）——
+//     真的人工改动是"旧值 → 新值"，不会带这种信封。
+//
+// 幂等：链里已经有覆盖同样 id 集合的说明 → 直接跳过。
+func AnnotateFalseHumanEdits(cfgPath string, dryRun bool) error {
+	cfg, err := loadCfgOrFind(cfgPath)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	cutoff, err := time.Parse(time.RFC3339, FalsePositiveCutoff)
+	if err != nil {
+		return fmt.Errorf("cutoff 解析失败: %w", err)
+	}
+	ents, err := db.ChainEntriesByAction(ctx, store.ChainReviewHuman, 500)
+	if err != nil {
+		return fmt.Errorf("读链失败: %w", err)
+	}
+	var ids []string
+	var skipped []string
+	for _, e := range ents {
+		at, perr := time.Parse(time.RFC3339, e.At)
+		if perr != nil || !at.Before(cutoff) {
+			continue
+		}
+		d := store.ParseReviewChainDetail(e.Detail)
+		if len(d.Changed) == 0 || !envelopeChanges(d.Changed) {
+			skipped = append(skipped, e.EntityID+"（"+e.At+"，看着不像表示形态误判）")
+			continue
+		}
+		ids = append(ids, e.EntityID)
+	}
+	if len(ids) == 0 {
+		fmt.Println("没有需要声明的记录（链里没有 cutoff 之前的表示形态误判）。")
+		return nil
+	}
+	sort.Strings(ids)
+
+	// 幂等：已有说明覆盖了同一批 id → 不再追加
+	if notes, nerr := db.ChainEntriesByAction(ctx, store.ChainAuditNote, 20); nerr == nil {
+		for _, n := range notes {
+			if sameStringSet(falsePositiveIDs(n.Detail), ids) {
+				fmt.Printf("链里已经有覆盖这 %d 条的说明（%s），跳过。\n", len(ids), n.At)
+				return nil
+			}
+		}
+	}
+
+	note := fmt.Sprintf("对账假警报声明：以下 %d 条 human_edit 是**表示形态误判**（同一个值的 "+
+		"\"x\" / [{\"text\":\"x\"}] / {\"link\":…,\"text\":\"x\"} 三种写法被判成了改动），"+
+		"不是人改的；规则已在 %s 修好（折平 + 老快照重规范化）。这些记录**保留不改写**（链 append-only），"+
+		"仅在此声明。id=%s", len(ids), FalsePositiveCutoff, strings.Join(ids, ","))
+	detail, err := json.Marshal(map[string]any{
+		"note":               note,
+		"reason":             "representation_change_false_positive",
+		"false_positive_ids": ids,
+		"cutoff":             FalsePositiveCutoff,
+	})
+	if err != nil {
+		return err
+	}
+	for _, s := range skipped {
+		fmt.Printf("  · 未列入（另有 %s\n", s)
+	}
+	fmt.Printf("将追加说明：%d 条假警报\n%s\n", len(ids), note)
+	if dryRun {
+		fmt.Println("（dry-run：没写链）")
+		return nil
+	}
+	id, err := db.AppendAuditNote(ctx, "system", string(detail))
+	if err != nil {
+		return fmt.Errorf("写说明失败: %w", err)
+	}
+	fmt.Printf("✓ 已追加说明（chain id=%d）\n", id)
+	return nil
+}
+
+// envelopeChanges 判断这批改动是不是"表示形态"的（Old/New 带 JSON 信封）。
+func envelopeChanges(changes []store.ReviewFieldChange) bool {
+	for _, c := range changes {
+		if !strings.Contains(c.Old, `"text"`) && !strings.Contains(c.Old, `"link"`) &&
+			!strings.Contains(c.New, `"text"`) && !strings.Contains(c.New, `"link"`) {
+			return false
+		}
+	}
+	return true
+}
+
+// falsePositiveIDs 从说明记录里取出它声明的那批 id。
+func falsePositiveIDs(detail string) []string {
+	var m struct {
+		FalsePositiveIDs []string `json:"false_positive_ids"`
+	}
+	if json.Unmarshal([]byte(detail), &m) != nil {
+		return nil
+	}
+	return m.FalsePositiveIDs
+}
+
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	x, y := append([]string{}, a...), append([]string{}, b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // RunReviewHistory 是 `serve -task review-history`：打印某行/某实例的版本历史。

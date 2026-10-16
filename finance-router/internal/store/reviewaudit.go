@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // 链上跟「报销核对」行有关的三种动作。
@@ -29,6 +30,47 @@ const (
 
 // ChainReviewEntity 是链记录的 entity 名（区分 submission 那套老记录）。
 const ChainReviewEntity = "review_row"
+
+// 链上还可以有**说明**记录：不针对某一行，只为把"哪些历史记录是误判/当时的取舍"
+// 写进这条不可改的链，供后人读历史时不被误导（2026-10-16 用户口径：宁可追加说明，
+// 也不改写历史）。它同样参与哈希链，同样 append-only。
+const (
+	ChainAuditNote   = "audit_note"
+	ChainAuditEntity = "audit"
+)
+
+// AppendAuditNote 追加一条说明记录（entity=audit，entity_id 留空）。
+func (d *DB) AppendAuditNote(ctx context.Context, actor, detail string) (int64, error) {
+	if strings.TrimSpace(detail) == "" {
+		return 0, fmt.Errorf("说明内容不能为空")
+	}
+	return d.appendChain(ctx, actor, ChainAuditEntity, "", ChainAuditNote, detail)
+}
+
+// ChainEntriesByAction 按 action 读链记录（最新的在前，limit<=0 时默认 50）。
+// 说明记录（audit_note）与某行的历史都用它读。
+func (d *DB) ChainEntriesByAction(ctx context.Context, action string, limit int) ([]ChainEntry, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, at, actor, entity_id, action, detail, row_hash, prev_hash
+		FROM audit_log WHERE action = ? ORDER BY id DESC LIMIT ?`, action, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChainEntry
+	for rows.Next() {
+		var e ChainEntry
+		if err := rows.Scan(&e.ID, &e.At, &e.Actor, &e.EntityID, &e.Action, &e.Detail,
+			&e.RowHash, &e.PrevHash); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
 
 // ReviewSnapshot 是一行「报销核对」的链头（物化缓存）。
 type ReviewSnapshot struct {

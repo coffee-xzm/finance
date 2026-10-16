@@ -3,6 +3,8 @@ package pipeline
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/coffee/finance-router/internal/store"
 )
 
 // TestRowsAllCleanLocally 钉住"自动通过"的判据：只看**本地算出来的行**。
@@ -68,5 +70,35 @@ func TestBoolCell(t *testing.T) {
 		if got := boolCell(json.RawMessage(raw)); got != want {
 			t.Errorf("boolCell(%q) = %v，want %v", raw, got, want)
 		}
+	}
+}
+
+// 声明假警报的两条判据：时间在 cutoff 之前 + 改动是"表示形态"的。
+func TestEnvelopeChangesAndSetCompare(t *testing.T) {
+	// 表示形态误判：Old/New 里带 JSON 信封
+	flip := []store.ReviewFieldChange{{
+		Field: "关联采购审批号",
+		Old:   `[{"text":"202610130011","type":"text"}]`,
+		New:   `{"link":"http://202610130011","text":"202610130011","type":"url"}`,
+	}}
+	if !envelopeChanges(flip) {
+		t.Error("带 text/link 信封的改动应判为表示形态误判")
+	}
+	// 真的人工改动：旧值 → 新值，没有信封
+	real := []store.ReviewFieldChange{{Field: "核对结果", Old: "存疑", New: "一致"}}
+	if envelopeChanges(real) {
+		t.Error("普通的旧值→新值不该被判成表示形态误判")
+	}
+	// 混合：只要有一处没信封就不算
+	mixed := append(append([]store.ReviewFieldChange{}, flip...), real...)
+	if envelopeChanges(mixed) {
+		t.Error("含普通改动的批次不该整批判为误判")
+	}
+
+	if !sameStringSet([]string{"b", "a"}, []string{"a", "b"}) {
+		t.Error("同一集合（顺序不同）应相等")
+	}
+	if sameStringSet([]string{"a"}, []string{"a", "b"}) || sameStringSet(nil, nil) {
+		t.Error("集合不同或都为空时不该相等")
 	}
 }
