@@ -209,8 +209,14 @@ func RunSync(opts SyncOptions) error {
 			//   本行没有付款证据时，去收支表「🔗 付款/收款截图」/ 流水登记单「转账截图」
 			//   取图填进这一格（见 ledgerpay.go）。写完交给下面的 blankOnly：
 			//   格子里已经有图 → 不会覆盖。
+			//
+			// ★ 2026-10-16 用户口径（第二条）：「流水中有付款记录的，都要同步到发票表中」
+			//   → **不再限于单行实例**。原来只在 row.OnlyRow 时补，理由是"多行时图分不清
+			//   属于哪张票"；那条理由对**表单附件**成立（一张票的图可能是别的票的），
+			//   但对**流水侧**不成立：一笔采购在收支表里就是那一行付款，是整笔采购的
+			//   付款凭证 → 它的每一张发票行都该看到同一批图。
 			paymentHdr := cfg.Field(config.BaseReview, "payment_att")
-			if row.OnlyRow && paymentHdr != "" {
+			if paymentHdr != "" {
 				if _, has := fields[paymentHdr]; !has {
 					if !ledgerTried {
 						ledgerTried = true
@@ -1101,6 +1107,10 @@ type existingRow struct {
 	Review    string // 人工审核：待审/通过/驳回
 	Verdict   string // 核对结果
 	Note      string // 差异说明（可能带 notify 打的「已通知」标记）
+	// Archived 是「已归档」复选框当前值。
+	// ★ 2026-10-16：归档的**开关**改成读链头（本地库 status=已通过）之后，
+	//   这个表里的标记只剩"别重复搬"的幂等用途（见 archive.go）。
+	Archived bool
 
 	// Fields 是该行的原始字段值（"只填空单元格"要用它判断哪些列已有值）。
 	Fields map[string]json.RawMessage
@@ -1128,6 +1138,7 @@ func existingRows(ctx context.Context, cfg *config.Config, c *feishu.Client, app
 			Review:    textOfField(r.Fields[cfg.Field(config.BaseReview, "human_review")]),
 			Verdict:   textOfField(r.Fields[cfg.Field(config.BaseReview, "verdict")]),
 			Note:      textOfField(r.Fields[cfg.Field(config.BaseReview, "explain")]),
+			Archived:  boolCell(r.Fields[cfg.Field(config.BaseReview, "archived")]),
 			Fields:    r.Fields,
 		})
 	}

@@ -6,7 +6,9 @@
 // 两条路，按可靠度排序：
 //
 //	① 精确：本地 purchase_sync 记着"这张发票单是那笔采购代建的"
-//	   （invoice_instance_code → purchase_instance_code → 镜像行的「申请编号」）。
+//	   （invoice_instance_code → purchase_instance_code）。再分两支取"申请编号"：
+//	     ①a 镜像行的「申请编号」——只有 notify 模式的采购有镜像行（实测全空）；
+//	     ①b **采购申请表**行的「申请编号」——线上代建走这支，2026-10-16 补上。
 //	② 唯一命中：本人**自建**的发票单没有本地链路，就用
 //	   「物资所属部门 + 图读金额」去「27采购申请表」里找 —— **必须唯一命中**，
 //	   否则留空（宁可空着，也不把发票挂到别人那笔采购上）。
@@ -127,25 +129,54 @@ func purchaseNoFromDB(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	if err != nil || !ok {
 		return ""
 	}
-	if p.MirrorRecordID == "" {
-		return ""
+	// ①a 镜像行：**notify 模式**的采购才有（那种采购我们不写流水行，只写镜像）
+	if p.MirrorRecordID != "" {
+		base, ok := cfg.Base(config.BaseFlow)
+		if ok && base.AppToken != "" {
+			if tbl := cfg.Table(config.BaseFlow, "purchase"); tbl != "" {
+				if rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, p.MirrorRecordID); err == nil {
+					if serial := newApplySerialResolver(c).
+						serialOfRaw(ctx, rec.Fields[cfg.Field("purchase", "apply_link")]); serial != "" {
+						return serial
+					}
+				} else {
+					fmt.Printf("      ⚠ 读镜像行 %s 失败（继续试采购申请表）: %v\n", p.MirrorRecordID, err)
+				}
+			}
+		}
 	}
-	base, ok := cfg.Base(config.BaseFlow)
+
+	// ①b **采购申请表**行：线上代建（采购→登记→开票）走的是这条。
+	//
+	// ★ 2026-10-16 修：`purchase_sync.mirror_record_id` 对**全部** 18 张代建单都是空的
+	//   （镜像行只在 notify 模式写），所以 ①a 从来没生效过；加上 ①.5 只认
+	//   `invoice-backfill-…` 的 uuid，导致代建单的「关联采购审批号」只能靠
+	//   "部门+金额唯一命中"去撞 —— 缺件/未提交的单没有金额，直接留空（实测 24/34 空）。
+	//   采购申请表是我们自己写的，它的「申请编号」就是权威值，直接读。
+	base, ok := cfg.Base(config.BasePurchaseRequest)
 	if !ok || base.AppToken == "" {
 		return ""
 	}
-	tbl := cfg.Table(config.BaseFlow, "purchase")
+	tbl := cfg.Table(config.BasePurchaseRequest, "request")
 	if tbl == "" {
 		return ""
 	}
-	rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, p.MirrorRecordID)
-	if err != nil {
-		fmt.Printf("      ⚠ 读镜像行 %s 失败（关联采购审批号留空）: %v\n", p.MirrorRecordID, err)
-		return ""
+	resolver := newApplySerialResolver(c)
+	for _, id := range p.RequestRecordIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, id)
+		if err != nil {
+			fmt.Printf("      ⚠ 读采购申请表行 %s 失败（关联采购审批号留空）: %v\n", short(id), err)
+			continue
+		}
+		if serial := resolver.serialOfRaw(ctx, rec.Fields[cfg.Field("purchase", "apply_link")]); serial != "" {
+			fmt.Printf("      · 关联采购审批号 = %s（采购申请表行直读）\n", serial)
+			return serial
+		}
 	}
-	// 镜像行的「申请编号」是连接器写的、正常就是纯编号；万一拿到的是链接文案，
-	// 走 linkInstanceCode → 实例 serial_number 兜底（见 applyident.go）。
-	return newApplySerialResolver(c).serialOfRaw(ctx, rec.Fields[cfg.Field("purchase", "apply_link")])
+	return ""
 }
 
 // loadPurchaseCandidates 读「27采购申请表」全部行（26 行量级，一次调用）。

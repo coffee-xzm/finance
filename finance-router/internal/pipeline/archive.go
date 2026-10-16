@@ -83,6 +83,24 @@ func carryFields(cfg *config.Config) []string {
 	}
 }
 
+// selectArchiveRows 按"链头"挑待归档的行：只在**本地库判定已通过**的实例里挑，
+// 且跳过已归档（幂等）。表里的「人工审核」列**不参与**判断。
+//
+// 单独抽出来是为了可测：无论表里那一列写成什么，链头说了才算。
+func selectArchiveRows(all []existingRow, approved map[string]bool) (out []existingRow, skipped int) {
+	for _, r := range all {
+		if !approved[r.Code] {
+			skipped++
+			continue
+		}
+		if r.Archived {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, skipped
+}
+
 func RunArchive(opts ArchiveOptions) error {
 	cfgPath, dryRun := opts.CfgPath, opts.DryRun
 	if cfgPath == "" {
@@ -126,21 +144,32 @@ func RunArchive(opts ArchiveOptions) error {
 		return runRepair(ctx, cfg, client, db, appToken, dstID, dryRun)
 	}
 
-	// 筛选：人工审核=通过 且 已归档 未勾选（字段名与"通过"口径都来自 config）
-	passWord := cfg.Dict.Rules.ReviewPass
-	if passWord == "" {
-		passWord = "通过"
-	}
-	filter := map[string]any{
-		"conjunction": "and",
-		"conditions": []map[string]any{
-			{"field_name": cfg.Field(config.BaseReview, "human_review"), "operator": "is", "value": []string{passWord}},
-			{"field_name": cfg.Field(config.BaseReview, "archived"), "operator": "is", "value": []string{"false"}},
-		},
-	}
-	recs, err := client.SearchBitableRecords(ctx, appToken, srcID, filter, 200)
+	// ★ 2026-10-16 用户拍板（现行口径 §11）：归档的**开关读链头**。
+	//
+	// 原来用表格筛选「人工审核=通过 且 已归档≠true」。那一列是**人的判断**，跟
+	// "审批到底通没通过"是两件事：审批还在审批中，人先在表里勾一下「通过」，
+	// 这行就会被搬进「报销整合」—— 与已定口径「归档由审批状态驱动」直接矛盾。
+	// 现在只看本地库：`submission.status == 已通过`（= 审批真的通过了，这也是
+	// FinalizeApproved 挂的那条链）。表里那两列退化成幂等标记与取值来源。
+	approvedWord := store.StateWord("APPROVED")
+	approved := map[string]bool{}
+	insts, err := db.SyncInstances(ctx, 0)
 	if err != nil {
-		return fmt.Errorf("筛选待归档记录失败: %w", err)
+		return fmt.Errorf("读本地库失败: %w", err)
+	}
+	for _, inst := range insts {
+		if statusWord(inst.Sub.Status) == approvedWord {
+			approved[inst.Sub.InstanceCode] = true
+		}
+	}
+	all, err := existingRows(ctx, cfg, client, appToken, srcID)
+	if err != nil {
+		return fmt.Errorf("读取核对表失败: %w", err)
+	}
+	recs, skippedUnapproved := selectArchiveRows(all, approved)
+	if skippedUnapproved > 0 {
+		fmt.Printf("（%d 行所在实例在本地库里不是「已通过」→ 跳过，不看表里的「人工审核」）\n",
+			skippedUnapproved)
 	}
 
 	// ★ 前置去重：先看看整合表里是否已经有这个源行。
@@ -158,7 +187,7 @@ func RunArchive(opts ArchiveOptions) error {
 	}
 	fmt.Printf("待归档 %d 条（源表 %s → 整合表 %s）\n", len(recs), srcID, dstID)
 	if len(recs) == 0 {
-		fmt.Println("\n没有待归档的行。去源表把需要确认的行改成「人工审核=通过」再跑。")
+		fmt.Println("\n没有待归档的行（只归档本地库判定「已通过」的实例）。")
 		return nil
 	}
 	if dryRun {
@@ -375,6 +404,16 @@ func textOfField(raw json.RawMessage) string {
 }
 
 func fieldText2(raw json.RawMessage) string { return textOfField(raw) }
+
+// boolCell 读「复选框」单元格：飞书给的是 JSON true/false。
+// 空值/缺列/其他形态一律当 false（"没勾"），不要因为读不出来就当成已归档。
+func boolCell(raw json.RawMessage) bool {
+	var b bool
+	if len(raw) > 0 && json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	return false
+}
 
 // runRepair 给整合表里缺附件的行补传图片。
 //

@@ -20,25 +20,49 @@ import (
 
 // AutoApproveIfClean 在同步完成后调用：若该实例**全部行**核对一致（无 problem），
 // 就扮演当前节点审批人自动同意该审批。任一行有问题则什么都不做。
+//
+// ★ 2026-10-16 用户拍板（现行口径 §11）：判据**读链头**，不读表里的「核对结果」列。
+//
+// 改之前读的是多维表格：`instanceRows()` 把该实例在**表里**的行拉出来看「核对结果」。
+// 那条路有两个洞，都是"表 ≠ 链"时会真的把钱放出去：
+//
+//	· 有人把某行的「核对结果」改成「一致」（或那行本次同步根本没被重写）→ 全绿 → 自动通过；
+//	· 有人**删掉**存疑行（删掉的行按规矩不再重建）→ 表里只剩干净行 → 也全绿。
+//
+// 现在改成拿本地库自己算：`planRows(inst)` 只用 submission + evidence 算判定，
+// 表里那些行说什么、还在不在，都不影响这个闸门。
+//
+// 副作用（是有意为之）：管理员删掉一行**不会**让这单变得"干净" —— 那行的毛病
+// （重复报销/对不上）并没有因为删行而消失，仍然需要人处理。
 func AutoApproveIfClean(ctx context.Context, cfg *config.Config, instanceCode string) error {
 	if cfg.Dict.Triggers.AutoApproveWhenClean != nil && !*cfg.Dict.Triggers.AutoApproveWhenClean {
 		return nil
 	}
-	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
-	rows, err := instanceRows(ctx, cfg, client, instanceCode)
+	db, err := store.Open(cfg.Paths.DB)
 	if err != nil {
-		return err
+		return fmt.Errorf("打开本地库失败: %w", err)
 	}
+	defer db.Close()
+
+	insts, err := db.SyncInstanceOne(ctx, instanceCode)
+	if err != nil {
+		return fmt.Errorf("读本地库失败: %w", err)
+	}
+	if len(insts) == 0 {
+		// 本地没有这单 → 不是我们审的，什么都不做（也绝不"因为读不到就放行"）。
+		fmt.Printf("  ⊘ 实例 %s 本地库没有记录，不自动同意\n", short(instanceCode))
+		return nil
+	}
+	rows := planRows(insts[0])
 	if len(rows) == 0 {
 		return nil
 	}
-	for _, r := range rows {
-		if r.Verdict != "一致" {
-			fmt.Printf("  ⊘ 实例 %s 有「%s」行，不自动通过审批\n", short(instanceCode), r.Verdict)
-			return nil
-		}
+	if clean, bad := rowsAllCleanLocally(rows); !clean {
+		fmt.Printf("  ⊘ 实例 %s 本地判定有「%s」行，不自动通过审批\n", short(instanceCode), bad)
+		return nil
 	}
 
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 	appr, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect)
 	if !ok || appr.Code == "" {
 		return fmt.Errorf("配置缺少 role=invoice_collect 的审批")
@@ -67,9 +91,25 @@ func AutoApproveIfClean(ctx context.Context, cfg *config.Config, instanceCode st
 		n++
 	}
 	if n > 0 {
-		fmt.Printf("  ✓ 实例 %s 全部行一致 → 已自动同意审批（%d 个任务）\n", short(instanceCode), n)
+		fmt.Printf("  ✓ 实例 %s 本地判定全部一致 → 已自动同意审批（%d 个任务）\n", short(instanceCode), n)
 	}
 	return nil
+}
+
+// rowsAllCleanLocally 判断"本地算出来的这些行"能不能自动通过：全部「一致」且没有 problem。
+//
+// 单独抽出来是为了可测：这个函数**不看多维表格**，只看 planRows 的产物。
+// 返回 (false, 那一行的判定) 时调用方就不放行。
+func rowsAllCleanLocally(rows []plannedRow) (bool, string) {
+	if len(rows) == 0 {
+		return false, ""
+	}
+	for _, r := range rows {
+		if r.Verdict != "一致" || r.Problem != "" {
+			return false, r.Verdict
+		}
+	}
+	return true, ""
 }
 
 // FinalizeApproved 在审批变成「已通过」时调用：
