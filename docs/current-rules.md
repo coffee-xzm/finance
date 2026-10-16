@@ -198,6 +198,12 @@ bin/serve -task review-history -instance X|-row <id>  # 版本历史（每版改
 bin/serve -task rebuild-review [-instance X] [-task-apply]  # ★灾难复原★ 用链头写回（默认只打印）
 ```
 
+**首次建基线（2026-10-16 已完成）**：核对表 34 行 → 34 条 `review_bootstrap`
+（快照 34 条，链 273 条）。当天先踩了一个坑：新建行时用"本次写入的几列"造了**残缺基线**，
+下一次对账把没写的列全报成人工改动 → 已修（无基线时只写链、不建快照）；
+误报的那批记录已清理并**重算过一次哈希**（此后链只追加、不再改写）。
+第二遍对账 0 改动，证明规范化后的哈希稳定（附件签名直链不会导致误报）。
+
 链校验：`VerifyChain` 从头重算 `row_hash`；**唯一豁免**是 migrations/0011 塞的那条
 `row_hash='migration-0011'` 配置改名记录（不是哈希，当作链起点）。断链 = 有人把
 db 文件拷出去改过（app 层改不了：触发器禁止 `audit_log` 的 UPDATE/DELETE）。
