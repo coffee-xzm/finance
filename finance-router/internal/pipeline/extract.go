@@ -468,6 +468,19 @@ func run(opts Options) error {
 			var dup *store.DupError
 			if errors.As(err, &dup) {
 				fmt.Printf("      ⛔ 重复报销拦截：%v\n", dup)
+				// ★ 与"预检命中"那条路对齐：**判定必须落库**（用户口径：审出重复就标重复）。
+				//
+				// 为什么：唯一索引冲突会让整个事务回滚 —— 这一单在「报销核对」里
+				// **连行都没有**（看着像没收到），而且因为没记指纹，补漏扫描会每 10 分钟
+				// 重下一遍图、再拦一次。走同一条 markDuplicate（只写 submission 行）。
+				m.Status = "DUPLICATE"
+				var owners []string
+				if o := strings.TrimSpace(dup.ExistingInst); o != "" && o != m.InstanceCode {
+					owners = append(owners, o)
+				}
+				if err := markDuplicate(ctx, db, &m, owners); err != nil {
+					fmt.Printf("      ⚠ 标重复失败（表里可能仍显示缺件）: %v\n", err)
+				}
 				duplicates++
 			} else {
 				fmt.Printf("      ⚠ 入库失败: %v\n", err)
