@@ -106,6 +106,13 @@ func purchaseNoFromBackfillUUID(ctx context.Context, cfg *config.Config, c *feis
 	}
 	rec, err := c.GetBitableRecord(ctx, base.AppToken, tbl, recordID)
 	if err != nil {
+		// 「这张流水行不存在」= uuid 里那个 id 已经不在当前收支表里（老单是从
+		// 「历史同步-260928」那张表建的，id 早失效）→ 静默留空，不算异常。
+		// 2026-10-16 实测：10-05 那批补开单的 uuid 全是这种失效 id，
+		// 每个实例刷一屏 ⚠ 只会淹掉真正有用的日志。
+		if strings.Contains(err.Error(), "RecordIdNotFound") {
+			return ""
+		}
 		fmt.Printf("      ⚠ 按流水行 %s 回溯失败（关联采购审批号留空）: %v\n", short(recordID), err)
 		return ""
 	}
