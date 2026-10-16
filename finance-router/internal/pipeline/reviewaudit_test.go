@@ -113,6 +113,28 @@ func TestNormalizeSameValueDifferentShapes(t *testing.T) {
 	}
 }
 
+// 规范化规则升级后，**老的快照**（按旧规则存的）不能变成人工改动：
+// 比较前两边都要过一遍当前规则。
+func TestNormalizeParsedFieldsHealsOldSnapshot(t *testing.T) {
+	// 旧快照里的形态（array-of-text + 链接对象）
+	old := map[string]any{
+		"审批实例号":   []any{map[string]any{"text": "51844AA7", "type": "text"}},
+		"关联采购审批号": map[string]any{"link": "http://202610130011", "text": "202610130011", "type": "url"},
+	}
+	// 现在表里读到的形态（同样的值，换了表示）
+	cur := NormalizeReviewFields(map[string]json.RawMessage{
+		"审批实例号":   json.RawMessage(`"51844AA7"`),
+		"关联采购审批号": json.RawMessage(`[{"text":"202610130011","type":"text"}]`),
+	})
+	changes := DiffFields(NormalizeParsedFields(old), cur)
+	if len(changes) != 0 {
+		t.Fatalf("同一个值的不同表示不该算改动，得到 %#v", changes)
+	}
+	if FieldsHash(NormalizeParsedFields(old)) != FieldsHash(cur) {
+		t.Error("重新规范化后哈希应一致（否则每次对账都白跑一次 diff）")
+	}
+}
+
 // 规范化后的全量 JSON 必须稳定（key 有序），否则链里的版本没法比。
 func TestCanonicalJSONStable(t *testing.T) {
 	a := map[string]any{"b": float64(1), "a": "x"}

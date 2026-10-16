@@ -154,6 +154,24 @@ func normalizeValue(v any) (any, bool) {
 	return v, false
 }
 
+// NormalizeParsedFields 把一份**已经反序列化**的字段表再过一遍当前规范化规则。
+//
+// 为什么需要：`review_snapshot` 里存的是"当年的规范化结果"，而规则会演进
+// （2026-10-16 把链接/文本的三种形态折成文本）。比较前两边都过一遍**当前**规则，
+// 规则升级就只表现为"哈希变了但字段没变" → 只刷新快照、不写链（自愈），
+// 而不是凭空造出一堆"人工改动"。
+func NormalizeParsedFields(fields map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range fields {
+		nv, empty := normalizeValue(v)
+		if empty {
+			continue
+		}
+		out[k] = nv
+	}
+	return out
+}
+
 // linkOrTextValue 认"链接/富文本"这一族值，返回它的**文本**：
 //
 //	{"link":…,"text":…,"type":…}  → text（没有 text 就用 link）
@@ -289,7 +307,7 @@ func (o *ReviewRowObserver) Observe(ctx context.Context, recordID, instance stri
 		return nil, nil
 	}
 
-	changes := DiffFields(ParseCanonicalFields(snap.FieldsJSON), cur)
+	changes := DiffFields(NormalizeParsedFields(ParseCanonicalFields(snap.FieldsJSON)), cur)
 	if len(changes) == 0 {
 		// 哈希不同但字段相同（不该发生）→ 只刷新快照，不写链
 		return nil, o.DB.UpsertReviewSnapshot(ctx, store.ReviewSnapshot{
@@ -340,7 +358,7 @@ func (o *ReviewRowObserver) NoteServiceWrite(ctx context.Context, recordID, inst
 		_, err := o.DB.AppendReviewChain(ctx, "system", recordID, store.ChainReviewService, string(detail))
 		return err
 	}
-	base := ParseCanonicalFields(snap.FieldsJSON)
+	base := NormalizeParsedFields(ParseCanonicalFields(snap.FieldsJSON))
 	// 把本次写入的字段合并进基线（写 null = 清空 → 删掉这一项）
 	for k, raw := range written {
 		if len(raw) == 0 || string(raw) == "null" {
