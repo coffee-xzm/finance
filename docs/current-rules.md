@@ -163,6 +163,7 @@ bin/serve -task balance-notice -instance <采购实例code> [-to <user_id>]   # 
 bin/serve -task unsuppress -instance <发票实例code> [-task-dry]           # 恢复"被人删过"的行
 bin/serve -task purchase-no [-task-force|-task-dry]                       # 补「关联采购审批号」（见 §4.6）
 bin/serve -task reconcile [-instance <发票实例code>] [-task-dry]          # 人工改动留痕 + 校验哈希链
+bin/serve -task audit-note [-task-dry]                                    # 在链里追加"假警报声明"（见 §10）
 bin/serve -task review-history -instance <发票实例code>|-row <record_id>  # 某行/某实例的版本历史
 bin/serve -task rebuild-review [-instance <实例code>] [-task-apply]       # ★灾难复原★ 用链头写回核对表
 bin/serve -once <实例code>                       # 单实例走一遍处理（回填/自测）
@@ -210,8 +211,17 @@ bin/serve -once <实例code>                       # 单实例走一遍处理（
 规则升级后直接比会凭空造出一堆人工改动 —— 现在先 `NormalizeParsedFields` 再 `DiffFields`，
 规则变化只表现为"哈希变了但字段没变" → 静默刷新快照，不写链。
 
-⚠️ 遗留：上面那 13 条由规范化 bug 造成的**假 `human_edit`** 还留在链历史里（链只追加，
-没有改写）。要清就得删记录 + 重算后续哈希（本日第二次改写），等用户点头再动。
+**那 13 条假 `human_edit` 的处理（用户 2026-10-16 拍板：不改写历史）**：链是 append-only，
+删中间一条会让后面所有行的 `prev_hash` 失效、只能全部重算 —— 那就是改写历史。
+所以改成**追加一条说明记录**（`action=audit_note`，不进任何行的版本历史）：
+
+```bash
+bin/serve -task audit-note [-task-dry]   # 幂等：已有覆盖同样 id 的说明就跳过
+```
+
+判据（两条都满足才算误判）：① 记录时间早于 `FalsePositiveCutoff`（= 修好上线的 2026-10-16T19:42+08:00）；
+② 每处改动的 Old/New 至少一边带 JSON 信封（`"text"`/`"link"`）—— 真的人工改动是"旧值 → 新值"，不带信封。
+`reconcile` 会把这条说明打印在「最近的人工改动」列表下面，读的人不会被那 13 条误导。
 
 ### 什么时候"需要回写"（现在默认都不做，只留痕）
 
