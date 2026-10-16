@@ -234,6 +234,16 @@ func BackfillPurchaseNo(opts PurchaseNoBackfillOptions) error {
 		}
 		serial := purchaseNoFromDB(ctx, cfg, client, db, sub.InstanceCode)
 		if serial == "" {
+			// 兜底：`cmd/invoice-backfill` 建的单 uuid = `invoice-backfill-<流水行 record_id>`
+			// → 读那条流水行的「🔗 关联申请单ID」拿真编号（同样不猜）。
+			if det, _, derr := client.GetInstanceDetail(ctx, sub.InstanceCode); derr == nil {
+				if s := purchaseNoFromBackfillUUID(ctx, cfg, client, det.UUID); s != "" {
+					serial = s
+					fmt.Printf("      · 关联采购审批号 = %s（按流水行代建单回溯）\n", s)
+				}
+			}
+		}
+		if serial == "" {
 			unresolved++
 			continue
 		}
