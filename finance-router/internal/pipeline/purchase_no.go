@@ -254,7 +254,8 @@ func BackfillPurchaseNo(opts PurchaseNoBackfillOptions) error {
 			continue
 		}
 		for _, id := range sub.ReviewRecordIDs {
-			fields := map[string]any{hdr: serial}
+			// 「关联采购审批号」是 URL 字段：写纯字符串会被拒（1254068 URLFieldConvFail）。
+			fields := map[string]any{hdr: applyLinkValue("http://"+serial, serial)}
 			if err := client.UpdateBitableRecord(ctx, appToken, tableID, id, fields); err != nil {
 				fmt.Printf("    ⚠ 写核对行 %s 失败: %v\n", short(id), err)
 				continue

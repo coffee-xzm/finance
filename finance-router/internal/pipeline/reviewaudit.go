@@ -62,6 +62,19 @@ func NormalizeReviewFields(fields map[string]json.RawMessage) map[string]any {
 
 // normalizeValue 递归规范化；第二个返回值表示"这一项算空"。
 func normalizeValue(v any) (any, bool) {
+	// ★ 链接/文本单元格的三种形态是**同一个值**，必须先折平，否则每次读都可能变一次：
+	//
+	//	[{"text":"202609230001","type":"text"}]                       ← 我们写普通字符串后读到的
+	//	{"link":"http://202609230001","text":"202609230001","type":"url"} ← 飞书把它当 URL 存之后读到的
+	//	"202609230001"
+	//
+	// 实测 2026-10-16：服务写一次「关联采购审批号」之后，飞书把这一格从"文本片段数组"
+	// 变成"URL 对象"，下一次对账就把它当成**人工改动**记进了链（10 行假警报）。
+	// 现在统一只比较**文本**（link 丢掉）—— 这几列人看的就是文本；代价是"只改链接不改文本"
+	// 这一类改动不会被发现（记录在现行口径 §10）。
+	if txt, ok := linkOrTextValue(v); ok {
+		return txt, strings.TrimSpace(txt) == ""
+	}
 	switch t := v.(type) {
 	case nil:
 		return nil, true
@@ -139,6 +152,45 @@ func normalizeValue(v any) (any, bool) {
 		return sub, false
 	}
 	return v, false
+}
+
+// linkOrTextValue 认"链接/富文本"这一族值，返回它的**文本**：
+//
+//	{"link":…,"text":…,"type":…}  → text（没有 text 就用 link）
+//	[{"text":…,"type":"text"}, …] → 各段文本拼起来
+//
+// 只认"只带 link/text/type 这几个键"的对象 —— 人员字段（id/name）、附件（file_token）、
+// 多选（纯字符串）都不算，交回原来的分支处理。
+func linkOrTextValue(v any) (string, bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k := range t {
+			switch k {
+			case "link", "text", "type":
+			default:
+				return "", false
+			}
+		}
+		txt, _ := t["text"].(string)
+		if strings.TrimSpace(txt) == "" {
+			txt, _ = t["link"].(string)
+		}
+		return txt, true
+	case []any:
+		if len(t) == 0 {
+			return "", false
+		}
+		var sb strings.Builder
+		for _, e := range t {
+			txt, ok := linkOrTextValue(e)
+			if !ok {
+				return "", false
+			}
+			sb.WriteString(txt)
+		}
+		return sb.String(), true
+	}
+	return "", false
 }
 
 // CanonicalJSON 把规范化后的字段序列化成稳定字符串（key 有序）。

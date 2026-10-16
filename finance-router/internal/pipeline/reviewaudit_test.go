@@ -55,7 +55,7 @@ func TestDiffFields(t *testing.T) {
 	}
 }
 
-// 链接字段（关联采购审批号）留 link+text，纯空对象算空。
+// 链接字段（关联采购审批号）现在统一成**文本**：三种形态必须折平成一个值。
 func TestNormalizeLinkAndEmpty(t *testing.T) {
 	m := NormalizeReviewFields(map[string]json.RawMessage{
 		"申请编号": json.RawMessage(`{"link":"https://x/instanceId%3DAAA","text":"202609290001"}`),
@@ -76,9 +76,40 @@ func TestNormalizeLinkAndEmpty(t *testing.T) {
 	if _, ok := m["null"]; ok {
 		t.Error("null 应被丢掉")
 	}
-	link, ok := m["申请编号"].(map[string]any)
-	if !ok || link["text"] != "202609290001" || link["link"] == "" {
-		t.Fatalf("链接字段应保留 link+text，得到 %#v", m["申请编号"])
+	if got, ok := m["申请编号"].(string); !ok || got != "202609290001" {
+		t.Fatalf("链接字段应折成文本 202609290001，得到 %#v", m["申请编号"])
+	}
+}
+
+// 同一格子的三种返回形态必须是**同一个规范化结果**，否则每写一次就误报一次人工改动
+// （2026-10-16 实测：服务写一次「关联采购审批号」后飞书改存 URL 对象 → 10 行假警报）。
+func TestNormalizeSameValueDifferentShapes(t *testing.T) {
+	shapes := []string{
+		`"202610130011"`,
+		`[{"text":"202610130011","type":"text"}]`,
+		`{"link":"http://202610130011","text":"202610130011","type":"url"}`,
+	}
+	var first map[string]any
+	for i, s := range shapes {
+		m := NormalizeReviewFields(map[string]json.RawMessage{"关联采购审批号": json.RawMessage(s)})
+		if i == 0 {
+			first = m
+			continue
+		}
+		if CanonicalJSON(m) != CanonicalJSON(first) {
+			t.Errorf("形态 %s 规范化后与第一种不一致：\n  %s\n  %s", s, CanonicalJSON(m), CanonicalJSON(first))
+		}
+	}
+	// 人员字段、多选不能被误当成链接
+	p := NormalizeReviewFields(map[string]json.RawMessage{
+		"发起人":    json.RawMessage(`[{"id":"ou_x","name":"蔡东旭"}]`),
+		"物资所属部门": json.RawMessage(`["飞镖组"]`),
+	})
+	if _, ok := p["发起人"].([]any); !ok {
+		t.Errorf("人员字段不该被折成文本：%#v", p["发起人"])
+	}
+	if _, ok := p["物资所属部门"].([]any); !ok {
+		t.Errorf("多选不该被折成文本：%#v", p["物资所属部门"])
 	}
 }
 

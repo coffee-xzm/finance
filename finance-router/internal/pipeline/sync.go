@@ -724,8 +724,15 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 	// 配对键（订单号/支付宝交易号）、分组序号、号码来源都是中间产物 ——
 	// 它们要表达的意思已经合并进「差异说明」的一句话里，不再单列。
 	setStr(R("invoice_no"), r.InvoiceNo)
-	// 关联采购审批号：这张发票单对应哪笔采购审批（2026-10-05 用户要求的新列）
-	setStr(R("purchase_approval_no"), r.Sub.PurchaseApprovalNo)
+	// 关联采购审批号：这张发票单对应哪笔采购审批（2026-10-05 用户要求的新列）。
+	//
+	// ★ 2026-10-16：这一列线上是 **URL 字段（type 15）**，写纯字符串会被飞书拒 ——
+	//   `1254068 URLFieldConvFail`，而且**整条记录**一起失败（新建行会直接落不了表）。
+	//   必须写 {"link","text"} 对象，和「申请编号」那一列同一个写法。
+	if serial := strings.TrimSpace(r.Sub.PurchaseApprovalNo); serial != "" {
+		// link 用 `http://<编号>`：与线上已有的历史值同形（编号本身就是这一列的全部信息）。
+		f[R("purchase_approval_no")] = applyLinkValue("http://"+serial, serial)
+	}
 
 	// ── 图读结果（以本行发票为准）──
 	inv := firstEvidence(r.InvoiceEvs)
