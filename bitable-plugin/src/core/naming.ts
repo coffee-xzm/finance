@@ -6,7 +6,7 @@
  *   否则「插件导的」和「服务端导的」会变成两套口径，对不上账。
  *   所以这里只有纯函数：不碰 SDK、不碰网络、不碰 DOM。
  *
- * 冻结口径见 .scratch/plugin-probe/... 与 docs/30-review/34：任何行为变更都必须同时更新
+ * 冻结口径见 .scratch/plugin-probe/... 与 docs/archive/30-review/34：任何行为变更都必须同时更新
  * `testdata/naming-cases.json` 的期望值，并有 Go 侧的同名实现一起过同一份向量。
  */
 
@@ -71,7 +71,7 @@ const ILLEGAL = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
 /**
  * slug：把字段值洗成**文件名安全**的片段。
  *
- * 规则（逐条对应 docs/30-review/32 §3.5 的硬规则 1）：
+ * 规则（逐条对应 docs/archive/30-review/32 §3.5 的硬规则 1）：
  *   1. 去首尾空白、折叠内部连续空白为一个（中文文件名里空格越多越容易出错）
  *   2. 删除非法字符与路径分隔符，杜绝 `../../x` 这类路径穿越
  *   3. 合并因删除产生的连续分隔符（- 与 _）
@@ -217,7 +217,7 @@ function fitStem(
 export interface AttachmentRef {
   /** 附件在单元格里的序号，从 1 开始 —— 同一 (记录, 槽位) 多附件时用它区分。 */
   index: number;
-  /** 飞书附件 token（不是下载 URL；URL 只有效 10 分钟，见 docs/30-review/32 §4.1 F7）。 */
+  /** 飞书附件 token（不是下载 URL；URL 只有效 10 分钟，见 docs/archive/30-review/32 §4.1 F7）。 */
   token: string;
   /** 原始文件名（多半不可读，如 image.png）。 */
   originalName?: string;

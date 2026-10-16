@@ -9,7 +9,7 @@
 //
 // 见 plan_test.go 的 TestVectors —— 一旦行为漂移就会红。
 //
-// 口径来源：docs/30-review/32 §3.5 与 docs/30-review/34。
+// 口径来源：docs/archive/30-review/32 §3.5 与 docs/archive/30-review/34。
 package naming
 
 import (

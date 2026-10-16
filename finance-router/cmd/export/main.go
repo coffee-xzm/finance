@@ -1,6 +1,6 @@
 // Command export 按「勾选出来的清单」把多维表格里的附件导出成 zip。
 //
-// 这是 docs/30-review/32 计划里的 **P1（清单口径 MVP）**。
+// 这是 docs/archive/30-review/32 计划里的 **P1（清单口径 MVP）**。
 //
 // 用法：
 //

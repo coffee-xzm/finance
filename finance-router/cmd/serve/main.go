@@ -1,6 +1,6 @@
 // Command serve 是常驻服务：通过**长连接**接收飞书审批事件，并自动触发处理。
 //
-// 架构定位（docs/20-synthesis/02-architecture-v0.1.md §4.8）：
+// 架构定位（docs/archive/20-synthesis/02-architecture-v0.1.md §4.8）：
 //   - 事件走**出站长连接**（WebSocket），**无需公网 IP / 域名 / 内网穿透**；
 //   - 长连接是**集群模式不广播**（多实例只有一个收到）→ 消费端**必须单实例**；
 //   - 回调须 **3 秒内返回** → 处理函数只做"落库 + 入队"，重活交给 worker。
@@ -250,7 +250,7 @@ func main() {
 	// 租户里有多个审批定义（实测 4 个）。config 里 approval_code 填错不会有任何报错：
 	// 只会静默地收不到事件，或收到别的表单的数据。所以这里把 code 解析成**名字**打出来，
 	// 并在配置了 approval_name_expect 时做硬校验 —— 对不上直接拒绝启动（fail closed）。
-	// ★ 角色化审批绑定（docs/30-review/33 §5.1）：invoice_collect + purchase。
+	// ★ 角色化审批绑定（docs/archive/30-review/33 §5.1）：invoice_collect + purchase。
 	// 旧配置只有单个 approval_code 时退化成"一个发票收集角色"。
 	// 这份列表同时被补漏扫描（catchup.go）使用，所以走同一个方法。
 	approvals := s.approvalRoles()
@@ -638,7 +638,7 @@ func (s *service) warnMissingLedgerColumns(ctx context.Context) {
 //  1. 列改名/删列 → 我们写的字段名不存在，**整行创建失败**（不是只少一列）；
 //  2. 「商品图片」线上是 **URL 类型**时，我们按附件写会被 1254068 URLFieldConvFail 拒，
 //     而代码只打一行 ⚠ 继续 —— 2026-09-30 / 10-05 / 10-06 / 10-07 四批采购
-//     的商品图片就这样全丢了（见 docs/30-review/41 §5）。类型不对就大声说。
+//     的商品图片就这样全丢了（见 docs/archive/30-review/41 §5）。类型不对就大声说。
 func (s *service) warnPurchaseRequestColumns(ctx context.Context) {
 	base, ok := s.cfg.Base(config.BasePurchaseRequest)
 	if !ok || base.AppToken == "" {
@@ -861,7 +861,7 @@ func (s *service) process(ctx context.Context, j job) {
 	}
 	approved := strings.EqualFold(j.Status, "APPROVED") || store.StateWord(j.Status) == "已通过"
 
-	// ★ 审批「已通过」= 新状态机的终点（docs/30-review/33 §4）：
+	// ★ 审批「已通过」= 新状态机的终点（docs/archive/30-review/33 §4）：
 	//   把该实例所有行标为「通过」并归档。**不再**在每次新审批时扫全表。
 	if approved {
 		// 少见但可能：只收到 APPROVED（漏了 PENDING）→ 先补齐抽取+落表。

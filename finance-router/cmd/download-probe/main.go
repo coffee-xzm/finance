@@ -1,7 +1,7 @@
 // Command download-probe 是「选择性下载」计划的 **P0 门禁探测**。
 //
 // 目的：在写 cmd/export 之前，用一条**真实记录**把下载链路上每个不确定点
-// 都打出来（见 docs/30-review/32 §5.1）：
+// 都打出来（见 docs/archive/30-review/32 §5.1）：
 //
 //	① 这条记录的三个附件列里到底有什么（token/name/size/type 是否齐全）
 //	② batch_get_tmp_download_url 的真实返回结构（是 GET、一次最多 5 个）

@@ -1,4 +1,4 @@
-// Command flowregister 手动触发「27-流水登记」这一步（docs/30-review/33 §12.15）：
+// Command flowregister 手动触发「27-流水登记」这一步（docs/archive/30-review/33 §12.15）：
 //
 //	-settle <登记实例code>   按登记数据覆盖流水行（+ 全部明细登记完则开票）
 //	-reject <登记实例code>   **被拒**的收尾：删掉收支表里的流水行，

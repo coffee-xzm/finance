@@ -25,7 +25,7 @@
 //	./invoice-backfill -dry-run=false -attachments
 //
 // 判据与映射规则见 internal/pipeline/invoicebackfill.go 的注释；
-// 口径、生产 dry-run 证据与已知限制见 docs/30-review/37。
+// 口径、生产 dry-run 证据与已知限制见 docs/archive/30-review/37。
 package main
 
 import (

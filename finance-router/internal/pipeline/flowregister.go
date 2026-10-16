@@ -1,5 +1,5 @@
 // flowregister 实现「27-流水登记」这一步（用户 2026-09-21 定的新流程，
-// 见 docs/30-review/33 §12.15）。
+// 见 docs/archive/30-review/33 §12.15）。
 //
 // 流程：
 //
@@ -72,7 +72,7 @@ func (f *flowForm) Amount() float64 {
 //
 // ★ 登记表单写的是「转入」，而收支表的选项是「收入」——两者是同一个意思，
 // 这里做映射（用户 2026-09-21 问的"余额公式是否同时支持转入和支出"，见
-// docs/30-review/33 §12.15：公式里收入是 `+收入和`，本来就支持）。
+// docs/archive/30-review/33 §12.15：公式里收入是 `+收入和`，本来就支持）。
 func (f *flowForm) Direction() string {
 	if f.Kind == "转入" {
 		return "收入"

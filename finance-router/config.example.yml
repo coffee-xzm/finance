@@ -26,7 +26,7 @@ feishu:
   #   先跑 `go run ./cmd/approvals` 看清租户里有哪些表单。
   approval_name_expect: ""
 
-  # ── 角色化审批绑定（docs/30-review/33 §5.1）──────────────────
+  # ── 角色化审批绑定（docs/archive/30-review/33 §5.1）──────────────────
   # 服务按 role 路由事件：invoice_collect=发票收集；purchase=采购审批。
   # 配了 approvals 后优先用它；只配 approval_code 时视为单个 invoice_collect（兼容）。
   approvals:
@@ -37,7 +37,7 @@ feishu:
       code: ""                 # 采购审批-27Test
       name_expect: ""          # 例如 "27-采购审批"
     - role: ledger_register
-      code: ""                 # 27-流水登记（采购通过后先开这张单，见 docs/30-review/33 §12.15）
+      code: ""                 # 27-流水登记（采购通过后先开这张单，见 docs/archive/30-review/33 §12.15）
       name_expect: ""          # 例如 "27-流水登记"
 
   # 拼审批 applink 用的飞书审批小程序 appId。
@@ -92,7 +92,7 @@ ocr:
   provider: "siliconflow-qwen-vl"
   base_url: "https://api.siliconflow.cn/v1"
   api_key: ""
-  model: "Qwen/Qwen3-VL-32B-Instruct"   # 横评赢家；见 docs/30-review/12
+  model: "Qwen/Qwen3-VL-32B-Instruct"   # 横评赢家；见 docs/archive/30-review/12
   response_format: "json_schema"
   enable_thinking: false
   temperature: 0.0
@@ -143,7 +143,7 @@ paths:
   backup_dir: "backup"
   backup_keep: 14
 
-# ── 选择性下载 / 导出（见 docs/30-review/32 §5.4）────────────────
+# ── 选择性下载 / 导出（见 docs/archive/30-review/32 §5.4）────────────────
 # 对应命令：cmd/export（清单/视图导出）、cmd/download-probe（P0 门禁探测）。
 # 整节可省略：省略时用代码内默认值（下面注释即默认值）。
 export:
@@ -155,7 +155,7 @@ export:
   max_files_per_batch: 2000     # 单批文件数上限，防止一次把爆发期全拖下来
 
 # ══════════════════════════════════════════════════════════════
-# 静态配置字典（docs/30-review/33 §3）
+# 静态配置字典（docs/archive/30-review/33 §3）
 # 代码内置了与当前线上结构一致的默认值；这一节写的是**覆盖**。
 # 字段名必须与线上表头逐字一致（含 emoji、全角括号、空格）。
 # ══════════════════════════════════════════════════════════════

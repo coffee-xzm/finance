@@ -612,7 +612,7 @@ func explainRow(r plannedRow) string {
 
 // buildRowFields 把一行组装成「报销核对」表的字段。
 func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, appToken string, r plannedRow, dryRun bool) (map[string]any, error) {
-	// 人工审核初值由校验结果决定（docs/30-review/33 §4，2026-10-12 收窄）：
+	// 人工审核初值由校验结果决定（docs/archive/30-review/33 §4，2026-10-12 收窄）：
 	//   全部一致     → 「通过」（服务随后会自动同意审批）
 	//   对不上(存疑) → 「驳回」（这是真的有问题，等人处理）
 	//   其余(缺件/重复) → 「待审」—— 一张票都还没交、或这单被判重复，都不该显示成

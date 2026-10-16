@@ -63,7 +63,7 @@ func writable(v json.RawMessage) any {
 }
 
 // carryFields 是从源表复制到整合表的字段（其余留在源表作为过程痕迹）。
-// 字段名从 config 字典取，避免 Go 常量与线上表头各写一份（docs/30-review/33 §3）。
+// 字段名从 config 字典取，避免 Go 常量与线上表头各写一份（docs/archive/30-review/33 §3）。
 func carryFields(cfg *config.Config) []string {
 	return []string{
 		cfg.Field(config.BaseReview, "instance_no"),

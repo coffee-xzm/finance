@@ -1,4 +1,4 @@
-// Command reviewflow 手动触发发票侧状态机的两个动作（docs/30-review/33 §4）：
+// Command reviewflow 手动触发发票侧状态机的两个动作（docs/archive/30-review/33 §4）：
 //
 //	-auto-approve <实例code>  全部行一致 → 自动同意该审批
 //	-finalize     <实例code>  审批已通过 → 所有行写「通过」并归档 + 回写流水进度

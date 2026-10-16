@@ -15,7 +15,7 @@ import (
 
 // SiliconFlow 实现 SignalFlow（硅基流动）的 OpenAI 兼容 /chat/completions。
 //
-// 已核实接口事实（docs/30-review/02-ocr-provider-interface.md §2）：
+// 已核实接口事实（docs/archive/30-review/02-ocr-provider-interface.md §2）：
 //   - 图片走 content[] 的 {"type":"image_url","image_url":{"url":"<URL 或 base64 data URI>","detail":...}}
 //   - /v1/files 只接受 purpose=batch → **图片不能走文件接口**，必须 base64
 //   - 结构化输出：response_format = {"type":"json_schema","json_schema":{...}}

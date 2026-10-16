@@ -62,7 +62,7 @@ func RunNotify(opts NotifyOptions) error {
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 
 	// 筛出需要人工的行：核对结果 = 存疑 / 缺件 / 重复，且未被通知过。
-	// 字段名与状态字面量都来自 config 字典（docs/30-review/33 §3）。
+	// 字段名与状态字面量都来自 config 字典（docs/archive/30-review/33 §3）。
 	// ★ 2026-10-12：加上「重复」—— 被 sha 唯一索引拦下的单也需要人去核
 	//   （告诉提交人这张图已经报过，或认下这是同一笔的第二张票）。
 	verdict := cfg.Field(config.BaseReview, "verdict")

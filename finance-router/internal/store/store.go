@@ -1,6 +1,6 @@
 // Package store 是本地 SQLite 存储层。
 //
-// 它承担三件"飞书做不到"的事（见 docs/20-synthesis/02-architecture-v0.1.md §3.1）：
+// 它承担三件"飞书做不到"的事（见 docs/archive/20-synthesis/02-architecture-v0.1.md §3.1）：
 //  1. **唯一性**：证据表 sha256 唯一索引 —— 飞书多维表格没有任何唯一索引能力；
 //  2. **审计**：append-only 的 audit_log（触发器拦截 UPDATE/DELETE）；
 //  3. **可回放**：每条证据保留 provider/model/trace_id/原始指纹。

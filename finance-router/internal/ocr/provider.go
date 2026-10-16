@@ -1,6 +1,6 @@
 // Package ocr 是票据抽取层：把一张图变成结构化字段。
 //
-// 设计要点（见 docs/30-review/02-ocr-provider-interface.md）：
+// 设计要点（见 docs/archive/30-review/02-ocr-provider-interface.md）：
 //   - Provider 只负责"图 → 字段"，**不做任何通过/不通过判定**；
 //   - 换引擎 = 加一个实现 + 改一行配置；
 //   - **读不到就返回 nil，禁止猜测**（幻觉金额比空值危险得多）。

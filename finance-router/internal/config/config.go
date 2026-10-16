@@ -41,7 +41,7 @@ type Config struct {
 	Dict Dict `yaml:",inline"`
 }
 
-// Export 是「选择性下载」的落盘配置（见 docs/30-review/32 §5.4）。
+// Export 是「选择性下载」的落盘配置（见 docs/archive/30-review/32 §5.4）。
 type Export struct {
 	// Root 是本机产物根目录；留空 = data/export。
 	Root string `yaml:"root"`
@@ -63,7 +63,7 @@ type Export struct {
 //	② 收支表里**不是服务写的那行**（登记人 ≠ 财务插件）缺字段 → 汇总提醒责任人。
 //
 // 为什么要落 config：收件人 user_id、插件在「登记人」列里的身份都是**租户数据**，
-// 不进公开仓库（`docs/30-review/27` 的纪律）。
+// 不进公开仓库（`docs/archive/30-review/27` 的纪律）。
 type Remind struct {
 	// IntervalDays 是提醒间隔（默认 7 天）：同一目标在这个窗口内只提醒一次。
 	IntervalDays int `yaml:"interval_days"`

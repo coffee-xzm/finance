@@ -274,7 +274,7 @@ func run(opts Options) error {
 		// ★ 只处理本项目绑定的那张审批定义。
 		//
 		// 租户里有多个审批表单（实测 4 个，名称见 config 的 approval_name_expect 与
-		// docs/30-review/25）。forms.jsonl 可能来自旧数据、或有人手工传了
+		// docs/archive/30-review/25）。forms.jsonl 可能来自旧数据、或有人手工传了
 		// -instance，若不校验就会把别的表单当成报销单抽取、入库、写进多维表格。
 		// 这里以**实例详情的 approval_code 为准**做硬校验（比信任入参可靠）。
 		if want := cfg.Feishu.ApprovalCode; want != "" &&
@@ -1001,7 +1001,7 @@ func resolveDates(files []FileMeta) {
 		}
 	}
 	if ref == "" {
-		// ★ 2026-10-16（按 docs/30-review/17 的原设计补上）：同笔业务里**没有任何带年份的
+		// ★ 2026-10-16（按 docs/archive/30-review/17 的原设计补上）：同笔业务里**没有任何带年份的
 		//   单据**时，退回**系统时间**当基准。风险是"1 月报销去年 12 月的单"会被补成今年，
 		//   所以这里只当最后一道兜底，并留一条日志让人能追。
 		ref = time.Now().Format("2006-01-02")

@@ -4,8 +4,8 @@
 > 下载并按规则重命名、打包成 zip。
 > **不经过任何自建服务器**：文件在浏览器里下载与打包，直接落到操作者电脑。
 >
-> 这是 `docs/30-review/32-selective-attachment-download.md` 里定下的 **路线 ③B-1**，
-> 决策记录见 `docs/30-review/34-attachment-plugin-route-decision.md`。
+> 这是 `docs/archive/30-review/32-selective-attachment-download.md` 里定下的 **路线 ③B-1**，
+> 决策记录见 `docs/archive/30-review/34-attachment-plugin-route-decision.md`。
 
 ---
 
@@ -18,7 +18,7 @@
 | 另外还有 60s 超时、**并发 5** 上限、不支持 WebSocket | 大批量下载必须自己排队 |
 
 所以本地打包是唯一"今天就能跑起来"的形态。代价是：**没有 NAS、没有导出审计**——
-这两件事留给后面的服务端路线（`docs/30-review/32` §5）。
+这两件事留给后面的服务端路线（`docs/archive/30-review/32` §5）。
 
 ---
 

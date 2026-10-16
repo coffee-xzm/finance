@@ -883,7 +883,7 @@ func (c *Client) CreateWikiNode(ctx context.Context, spaceID, objType, title str
 //
 // ★ 实测更正（2026-09-19）：新增字段**可以**带公式表达式 ——
 // CreateBitableField(type=20, property.formula_expression=…) 一次成功；
-// UpdateBitableField 改公式表达式同样有效（docs/30-review/33 §12.9）。
+// UpdateBitableField 改公式表达式同样有效（docs/archive/30-review/33 §12.9）。
 // 公式**不能引用自己所在的列**（会成环 → 整列空白），编排公式时要避开。
 
 // FieldSpec 是新增/更新字段的请求体。
@@ -1536,7 +1536,7 @@ func (c *Client) approvalSubscribeAction(ctx context.Context, approvalCode, acti
 
 // ── 审批实例：创建 / 同意 / 退回（★ 写操作）──────────────────────
 //
-// 用户 2026-09-19 需求逼出来的三件事（见 docs/30-review/33）：
+// 用户 2026-09-19 需求逼出来的三件事（见 docs/archive/30-review/33）：
 //   1. 采购通过后**代建** 27发票收集实例（提交人=采购提交人）→ CreateInstance；
 //   2. 校验没问题**自动同意审批** → ApproveTask；
 //   3. 代建后**退回到发起人**让他补材料再提交 → SpecifiedRollback。

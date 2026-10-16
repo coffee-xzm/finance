@@ -239,7 +239,7 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 ### 8. 选择性下载（按清单导出附件）
 
 口径：**人在飞书里勾选行 → 导出成清单 → 服务端下载、命名、打包、留审计**。
-详见 `docs/30-review/32`（计划）与 `docs/30-review/35`（插件侧实操单）。
+详见 `docs/archive/30-review/32`（计划）与 `docs/archive/30-review/35`（插件侧实操单）。
 
 ```bash
 # P0 门禁：先证明这条记录的附件真的下得下来（退出码 0 = 通过）
@@ -280,7 +280,7 @@ go run ./cmd/invoice-backfill -dry-run=false  # 全量
 | **幂等**（可重跑）：`uuid = invoice-backfill-<record_id>`，60012 = 已经建过 | `pipeline.BackfillInvoices` |
 | 建完立刻退回 START（飞书里仍显示「审批中」，但「提交」待办在发起人手上），让人补齐后自己提交 | `pipeline.rollbackToStart` |
 
-口径与已知限制见 `docs/30-review/37`。
+口径与已知限制见 `docs/archive/30-review/37`。
 
 ### 10. 每 7 天的周期提醒
 
@@ -308,7 +308,7 @@ go run ./cmd/remind -dry-run
 | 核对结果「重复」= 这张图已在别的实例报过（迁移 0012 记首次提交者） | `pipeline.markDuplicate` / `markDupRows` |
 | 「人工审核」初值：一致→通过、存疑→驳回、缺件/重复→待审 | `rules.review_pending`（默认「待审」） |
 
-详见 `docs/30-review/39` 与 `docs/30-review/42`。
+详见 `docs/archive/30-review/39` 与 `docs/archive/30-review/42`。
 
 **为什么这条索引重要**：飞书多维表格**没有任何唯一索引能力**，
 "先查重再写入"在飞书上天然是 TOCTOU 竞态（两人同时提交同一张发票，两次查重都会通过）。

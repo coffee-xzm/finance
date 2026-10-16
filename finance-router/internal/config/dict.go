@@ -251,7 +251,7 @@ func DefaultDict() Dict {
 				// ★ 2026-10-13 用户换表单：原先的「项目组」+「项目名称」变成三个
 				//   **多维表格关联**控件 —— 所属项目组 / 项目名称 / 项目审批负责人
 				//   （绑同一张项目维度表，控件 id 全换新，见
-				//   docs/30-review/44-purchase-form-linked-controls.md）。
+				//   docs/archive/30-review/44-purchase-form-linked-controls.md）。
 				//   前两个语义不变（仍写采购申请表的 所属项目组 / 项目名称），第三个是新增的人员。
 				"group":        "widget17918964434640001", // 所属项目组（原 widget17897890872260001）
 				"category":     "widget16510608666360001",
