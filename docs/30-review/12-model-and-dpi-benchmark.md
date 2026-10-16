@@ -138,9 +138,12 @@ pdf:
   dpi: 300                               # ★ 从 150 提到 300；150 会漏读小字
 detail_by_kind:
   invoice: "high"                        # 发票必须 high
-  order: "low"                           # 截图只需金额/日期，low 就够
-  payment: "low"
+  order: "low"                           # ⚠ 已改：
+  payment: "low"                         #   low 下支付宝交易号完全读不出来 → 现行配置两者都是 high（见 docs/29）
 ```
+
+> ⚠️ 2026-10-16 复核：上表是**当时的建议值**。现在 `config.yml` 里 order/payment 都是 `high`；
+> 但 `internal/config/config.go` 的**内置兜底**仍是 `low`（配置缺这一段时会退回 low）—— 需要时把它改成 high。
 
 ### 4.1 成本影响（诚实说明）
 

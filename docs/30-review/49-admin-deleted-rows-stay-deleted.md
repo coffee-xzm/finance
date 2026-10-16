@@ -36,9 +36,9 @@
 删错了、或那单后来补齐材料要重新入表：
 
 ```bash
-serve -task unsuppress -instance <实例code>      # 先看它记着哪些行
-serve -task unsuppress -instance <实例code> -task-dry
-serve -task sync                                  # 之后重建
+serve -task unsuppress -instance <实例code> -task-dry   # 先看：它记着哪些行（不写库）
+serve -task unsuppress -instance <实例code>             # 真清空（下次 sync 会重建）
+serve -task sync -instance <实例code>                   # 重建这一行
 ```
 
 （`PurgeInstance` 路径不受影响：被退回/撤回时本地 submission 行整体删掉，

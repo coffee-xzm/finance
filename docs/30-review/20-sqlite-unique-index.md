@@ -46,6 +46,11 @@
 -- 同一张图只能进库一次
 CREATE UNIQUE INDEX uq_evidence_sha256 ON evidence(sha256);
 
+-- ⚠️ 2026-10-16 补：后来还加了**第二条**唯一索引
+--   uq_evidence_invoice_no ON evidence(invoice_no)
+--   （仅 invoice_no_src='exact' 的行 —— 模型读出来的票号不锁，避免读错把票锁死）
+-- 所以"重新截图/换格式"的同票号单据也会被拦（见 docs/24 与该迁移 0004）。
+
 -- 审计不可篡改
 CREATE TRIGGER trg_audit_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
@@ -185,7 +190,7 @@ go run ./cmd/db -dup <sha256>  # 查某张图是否已被占用
 | 核对结果 | 对待方式 |
 |---|---|
 | **一致** | 快速扫一眼即可 |
-| **存疑 / 缺件** | 重点看（**且只有这两种会发消息通知你**） |
+| **存疑 / 缺件 / 重复** | 重点看（**这三种会发消息通知你** —— 2026-10-16 复核：`notify.go` 的筛选含「重复」） |
 
 那 1 条"通过"是我做归档实测时手动设的。
 
