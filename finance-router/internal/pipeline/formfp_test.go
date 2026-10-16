@@ -110,6 +110,26 @@ func TestNeedReextract(t *testing.T) {
 	}
 }
 
+// 有一次下载/识别失败 → 这次不算"看过"，指纹不落库（下次还会重抽，能自愈）。
+func TestHasErrorFile(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []FileMeta
+		want  bool
+	}{
+		{"全成功", []FileMeta{{Status: "OK"}}, false},
+		{"有跳过（不支持的类型）", []FileMeta{{Status: "OK"}, {Status: "SKIPPED"}}, false},
+		{"重复拦截不算失败", []FileMeta{{Status: "OK"}, {Status: "DUPLICATE"}}, false},
+		{"有失败", []FileMeta{{Status: "OK"}, {Status: "ERROR"}}, true},
+		{"没有文件", nil, false},
+	}
+	for _, c := range cases {
+		if got := hasErrorFile(c.files); got != c.want {
+			t.Errorf("%s：hasErrorFile=%v，期望 %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestAuthcodeFileID(t *testing.T) {
 	id := "12345"
 	if got := authcodeFileID(authcode(id, "1", "2")); got != id {

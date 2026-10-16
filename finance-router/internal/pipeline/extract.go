@@ -401,6 +401,14 @@ func run(opts Options) error {
 				m.Files = append(m.Files, fm)
 			}
 		}
+		// ★ 有文件下载/识别失败（ERROR）就**先不记指纹**：
+		//   下次事件 / 补漏扫描还会重抽，给"接口超时、URL 过期"这类瞬时故障留自愈机会
+		//   （实测 SiliconFlow 超时会把订单截图读成失败，那次不该被当成"看过了"）。
+		//   重复拦截（DUPLICATE）不算失败 —— 那张图我们已经认得，重抽抽不出新东西。
+		if m.FormFingerprint != "" && hasErrorFile(m.Files) {
+			m.FormFingerprint = ""
+		}
+
 		// ★ 整单查重拦截：任意一张图已入库 → 本单即重复报销，立刻停止。
 		//   不跑 OCR（上面已跳过）、不做匹配、不入库。manifest 照写以便追溯。
 		//

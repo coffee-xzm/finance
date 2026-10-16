@@ -68,6 +68,19 @@ func NeedReextract(stored, current string) bool {
 	return stored != current
 }
 
+// hasErrorFile 报告这批文件里有没有下载/识别失败的。
+//
+// 失败的这一次**不记指纹**（见 extract.go 的调用处）：否则一次接口超时就会被
+// 当成"这批附件已经看过"，那张单永远停在缺件/存疑，再也不会自愈。
+func hasErrorFile(fs []FileMeta) bool {
+	for _, f := range fs {
+		if f.Status == "ERROR" {
+			return true
+		}
+	}
+	return false
+}
+
 // AttachmentIdentity 把一条附件 URL 归一成**稳定标识**（去掉每次读取都会变的签名参数）。
 //
 // 导出是为了可诊断：日志/运维探针能直接看到"这条 URL 被认成了哪张图"，

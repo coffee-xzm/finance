@@ -24,8 +24,8 @@ import (
 // sweepSeen 记"已经入队处理过的终态实例"，避免每 10 分钟重复入队、刷日志。
 //
 // 只对**终态**打标（已通过 / 已拒绝 / 已剔除）：这些状态不会再变，
-// 忘了也不会漏；而"审批中且表单已有附件但本地无证据"这种**不打标**，
-// 因为它要一直重试到真的抽取入库为止。
+// 忘了也不会漏；而"表单附件变过、还没重抽"这种**不打标**，
+// 因为它要一直重试到真的重抽入库为止（见 hasUncollectedAttachments）。
 // 进程重启后重新清空 —— 代价只是重启后多扫一轮。
 var (
 	sweepSeenMu sync.Mutex
@@ -169,7 +169,7 @@ func (s *service) catchUpSweep(ctx context.Context) {
 					fmt.Printf("  ⟳ 补漏：发票单 %s（%s）→ 补跑剔除\n",
 						short(code), store.StateWord(status))
 				case s.hasUncollectedAttachments(ctx, code):
-					fmt.Printf("  ⟳ 补漏：发票单 %s（%s）表单已有附件但本地无证据 → 重新抽取\n",
+					fmt.Printf("  ⟳ 补漏：发票单 %s（%s）表单附件与上次抽取时不同 → 重新抽取\n",
 						short(code), store.StateWord(status))
 				default:
 					continue

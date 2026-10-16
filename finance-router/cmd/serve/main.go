@@ -884,17 +884,17 @@ func (s *service) process(ctx context.Context, j job) {
 
 	// 已经处理过（本地库里有该实例）→ 不重复下载与识别。
 	//
-	// ★ 例外（2026-10-05 修）：**代建空单被本人补齐后重提**。
-	//   代建（预填 + 退回到发起）时就会来一次事件，那时单一无附件，
-	//   抽取结果就是"缺件"；本人补齐发票后重提**又来一次事件**，
-	//   若在这里一律跳过，那一行永远停在缺件（核对表里 3 行就是这样）。
-	//   判据与补漏扫描同一套：本地**一条证据都没有** + 表单里现在**有附件**。
+	// ★ 例外（2026-10-05 修，2026-10-16 改判据）：**代建单被本人补齐后重提**。
+	//   代建（预填 + 退回到发起）时就会来一次事件，那时单里只有预填的付款截图，
+	//   抽取结果可能是"缺件"；本人补齐发票后重提**又来一次事件**，
+	//   若在这里一律跳过，那一行永远停在缺件（实测踩到 2 行）。
+	//   判据与补漏扫描同一套：**表单附件指纹与上次抽取时不同**（见 formfp.go）。
 	if hasSub && !s.hasUncollectedAttachments(ctx, j.InstanceCode) {
 		fmt.Printf("  = 实例 %s 已处理过，跳过\n", short(j.InstanceCode))
 		return
 	}
 	if hasSub {
-		fmt.Printf("  ⟳ 实例 %s 本地无证据但表单已有附件 → 重新抽取\n", short(j.InstanceCode))
+		fmt.Printf("  ⟳ 实例 %s 表单附件与上次抽取时不同 → 重新抽取\n", short(j.InstanceCode))
 	}
 
 	fmt.Printf("  ▶ 处理实例 %s（%s）…\n", short(j.InstanceCode), store.StateWord(j.Status))
