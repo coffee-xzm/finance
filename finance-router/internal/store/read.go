@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -77,7 +78,7 @@ const submissionCols = `instance_code, approval_code, approval_name, status,
 	amount_cent, tax_cent, invoice_date, seller, verdict,
 	applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
 	dachuang, remark, form_problem, leftover_json, applicant_oid,
-	purchase_approval_no, dup_owner`
+	purchase_approval_no, dup_owner, form_fingerprint`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的公共部分。
 type rowScanner interface {
@@ -95,7 +96,7 @@ func scanSubmission(sc rowScanner) (Submission, error) {
 		&s.FundSource, &s.AmountCent, &s.TaxCent, &invoiceDate, &s.Seller, &s.Verdict,
 		&s.Applink, &s.StartTimeMS, &s.ApplicantDeptID, &deptsJSON, &s.IsAlipay,
 		&s.Dachuang, &s.Remark, &s.FormProblem, &leftoverJSON,
-		&s.ApplicantOID, &s.PurchaseApprovalNo, &s.DupOwner)
+		&s.ApplicantOID, &s.PurchaseApprovalNo, &s.DupOwner, &s.FormFingerprint)
 	if err != nil {
 		return s, err
 	}
@@ -138,6 +139,23 @@ func (d *DB) SetSubmissionStatus(ctx context.Context, instanceCode, status strin
 		`UPDATE submission SET status=?, updated_at=? WHERE instance_code=?`,
 		status, now(), instanceCode)
 	return err
+}
+
+// FormFingerprintOf 读出某实例**上次抽取时**记录的表单附件指纹。
+//
+// 第二个返回值表示该实例有没有入库行；没入库时指纹是空串（"没抽过"）。
+func (d *DB) FormFingerprintOf(ctx context.Context, instanceCode string) (string, bool, error) {
+	var fp string
+	err := d.sql.QueryRowContext(ctx,
+		`SELECT form_fingerprint FROM submission WHERE instance_code = ?`,
+		instanceCode).Scan(&fp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return fp, true, nil
 }
 
 // EvidenceOf 读出某实例的全部证据行（含本地图路径与配对键）。

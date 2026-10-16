@@ -140,6 +140,10 @@ type Manifest struct {
 	At           string        `json:"at"`
 	Match        *match.Report `json:"match,omitempty"` // 三单互核结果（旧：固定槽位，多张发票时只取第一张）
 
+	// FormFingerprint 是本次抽取看到的附件指纹（见 formfp.go / migrations/0013）。
+	// 落库后"本人在代建之后补没补附件"才有判据（补漏扫描据此决定要不要重抽）。
+	FormFingerprint string `json:"form_fingerprint,omitempty"`
+
 	// Grouping 是新的"分组"结果：一张发票 + 它的订单 + 这些订单的付款。
 	// 需求定的是「一张发票一行」，以它为准；Match 保留仅为兼容下游，后续迁走。
 	Grouping *match.Grouping `json:"grouping,omitempty"`
@@ -294,6 +298,9 @@ func run(opts Options) error {
 			InstanceCode: code, Status: "OK",
 			At:   time.Now().Format(time.RFC3339),
 			Meta: meta,
+			// 记下"本次看到的附件长什么样"：下次靠它判断本人有没有补/换过附件
+			// （见 formfp.go —— 只认稳定身份，签名 URL 变了不算变）。
+			FormFingerprint: FormFingerprint(widgets),
 		}
 		// 每次解析表单都往对照表里累积「部门 open_id → 名称」，
 		// 供通讯录拿不到 name 时精确兜底。同时落库，跨次运行也能用。
@@ -1557,6 +1564,9 @@ func submissionOf(m *Manifest) store.Submission {
 	sub := store.Submission{
 		InstanceCode: m.InstanceCode,
 		Verdict:      verdictText(m),
+		// 本次抽取时看到的附件指纹：重复拦截路径（markDuplicate）也走这里，
+		// 于是"被拦下的那批附件"也算看过了 —— 补漏扫描不会每 10 分钟重下一遍。
+		FormFingerprint: m.FormFingerprint,
 	}
 	if mt := m.Meta; mt != nil {
 		sub.ApprovalName = mt.ApprovalName

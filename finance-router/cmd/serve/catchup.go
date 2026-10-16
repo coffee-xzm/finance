@@ -185,15 +185,19 @@ func (s *service) catchUpSweep(ctx context.Context) {
 	}
 }
 
-// hasUncollectedAttachments 判断"审批中"的发票单值不值得重新抽取：
-// 本地**一条证据都没有**，而审批表单里**已经有附件**（发票/订单/付款任一）。
+// hasUncollectedAttachments 判断某张发票单值不值得重新抽取：
+// **表单里的附件与上次抽取时记下的指纹不一样**（= 本人补过/换过附件）。
 //
-// 用于补上"代建空单 → 本人补齐后重提"这条路：那时代建时已经入过一次库
-// （当时 0 附件），事件再来会被"已处理过"挡掉，只能靠这里重抽。
+// 用于补上"代建空单 → 本人补齐后重提"这条路：代建时已经入过一次库，事件再来会被
+// "已处理过"挡掉，只能靠这里重抽。
+//
+// ★ 2026-10-16 改判据（原来判"本地一条证据都没有"）：
+//
+//	代建单**预填过付款截图**（= 本地已经有 1 条证据）时，本人补齐发票后永远命不中，
+//	那张单在「报销核对」里就永远是「缺件」、发票格永远空着 —— 实测踩到 2 行
+//	（202609300003 有发票+订单截图却标缺件）。指纹判据与"能不能抽出东西"解耦：
+//	重复拦截、老师垫付跳过付款记录这些"抽不出证据"的情况也不会被反复重抽。
 func (s *service) hasUncollectedAttachments(ctx context.Context, instanceCode string) bool {
-	if evs, err := s.db.EvidenceOf(ctx, instanceCode); err == nil && len(evs) > 0 {
-		return false // 抽过了，不重复下载/识别
-	}
 	det, _, err := s.client.GetInstanceDetail(ctx, instanceCode)
 	if err != nil {
 		return false
@@ -202,12 +206,15 @@ func (s *service) hasUncollectedAttachments(ctx context.Context, instanceCode st
 	if err != nil {
 		return false
 	}
-	for _, w := range ws {
-		if w.Type == "attachmentV2" && len(w.AttachmentURLs()) > 0 {
-			return true
-		}
+	current := pipeline.FormFingerprint(ws)
+	if current == "" {
+		return false // 表单里没有附件：没什么可抽的
 	}
-	return false
+	stored, _, err := s.db.FormFingerprintOf(ctx, instanceCode)
+	if err != nil {
+		return false // 查不到就当"抽过了"，宁可漏一次也别每 10 分钟重下一遍图
+	}
+	return pipeline.NeedReextract(stored, current)
 }
 
 // enqueue 非阻塞入队；队列满则记一次失败（下一轮补漏会重试）。

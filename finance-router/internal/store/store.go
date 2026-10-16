@@ -155,6 +155,10 @@ type Submission struct {
 	// DupOwner 是"这张图最早在哪个实例报过"（见 migrations/0012）。
 	// 非空 = 本实例被判定为重复报销，Verdict 会是"重复"。
 	DupOwner string
+	// FormFingerprint 是**上一次抽取时**表单里那批附件的稳定指纹（见 migrations/0013）。
+	// 只用来判断"本人在代建之后有没有补/换过附件"：指纹变了就重抽，
+	// 与"本地有没有证据"无关 —— 后者正是 2026-10-16 那两行僵尸「缺件」的成因。
+	FormFingerprint string
 }
 
 // VerdictDuplicate 是"审出重复"时写进「核对结果」的字面量（2026-10-12 用户口径）。
@@ -224,8 +228,8 @@ func upsertSubmissionTx(ctx context.Context, tx *sql.Tx, s Submission, t string)
 			amount_cent, tax_cent, invoice_date, seller, verdict, first_seen_at, updated_at,
 			applink, start_time_ms, applicant_dept_id, departments_json, is_alipay,
 			dachuang, remark, form_problem, leftover_json, applicant_oid,
-			purchase_approval_no, dup_owner)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			purchase_approval_no, dup_owner, form_fingerprint)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(instance_code) DO UPDATE SET
 			status=excluded.status, applicant=excluded.applicant,
 			applicant_dept=excluded.applicant_dept,
@@ -241,13 +245,17 @@ func upsertSubmissionTx(ctx context.Context, tx *sql.Tx, s Submission, t string)
 			form_problem=excluded.form_problem, leftover_json=excluded.leftover_json,
 			applicant_oid=excluded.applicant_oid,
 			purchase_approval_no=excluded.purchase_approval_no,
-			dup_owner=excluded.dup_owner`,
+			dup_owner=excluded.dup_owner,
+			-- 空串不清掉已有指纹：写 submission 的路径不止抽取一条
+			-- （见 UpdateSubmissionMeta / SetSubmissionStatus），不能被顺手抹掉。
+			form_fingerprint=CASE WHEN excluded.form_fingerprint <> ''
+				THEN excluded.form_fingerprint ELSE form_fingerprint END`,
 		s.InstanceCode, s.ApprovalCode, s.ApprovalName, s.Status,
 		s.Applicant, s.ApplicantDept, s.MaterialType, s.MaterialName, s.Buyer, s.FundSource,
 		s.AmountCent, s.TaxCent, s.InvoiceDate, s.Seller, s.Verdict, t, t,
 		s.Applink, s.StartTimeMS, s.ApplicantDeptID, deptsJSON, s.IsAlipay,
 		s.Dachuang, s.Remark, s.FormProblem, leftoverJSON, s.ApplicantOID,
-		s.PurchaseApprovalNo, s.DupOwner); err != nil {
+		s.PurchaseApprovalNo, s.DupOwner, s.FormFingerprint); err != nil {
 		return fmt.Errorf("写入 submission: %w", err)
 	}
 	return nil
