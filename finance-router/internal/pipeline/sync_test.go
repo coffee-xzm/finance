@@ -389,3 +389,23 @@ func TestSameStrings(t *testing.T) {
 		}
 	}
 }
+
+// 人删过的实例不能回写 id —— 否则"已删"标记被自己的 sync 清空，下次又建回来（实测踩到）。
+func TestShouldStoreReviewIDs(t *testing.T) {
+	cases := []struct {
+		name         string
+		adminDeleted bool
+		ids, stored  []string
+		want         bool
+	}{
+		{"人删过 → 不回写（保住标记）", true, nil, []string{"recGone"}, false},
+		{"有了新行 id → 回写", false, []string{"recA"}, nil, true},
+		{"一模一样 → 不回写", false, []string{"recA"}, []string{"recA"}, false},
+		{"顺序不同但相同 → 不回写", false, []string{"a", "b"}, []string{"b", "a"}, false},
+	}
+	for _, c := range cases {
+		if got := shouldStoreReviewIDs(c.adminDeleted, c.ids, c.stored); got != c.want {
+			t.Errorf("%s：shouldStoreReviewIDs=%v，期望 %v", c.name, got, c.want)
+		}
+	}
+}

@@ -260,8 +260,8 @@ func RunSync(opts SyncOptions) error {
 		}
 
 		// 记下"这单在表里现在有哪些行"：下次才知道"表里一行都不剩"是人删的
-		// （见 migrations/0014）。空列表也要写 —— 那是"恢复重建"的开关。
-		if !dryRun && !sameStrings(ids, inst.Sub.ReviewRecordIDs) {
+		// （见 migrations/0014）。
+		if !dryRun && shouldStoreReviewIDs(adminDeleted, ids, inst.Sub.ReviewRecordIDs) {
 			if err := db.SetReviewRecordIDs(ctx, code, ids); err != nil {
 				fmt.Printf("  ⚠ %s 记录核对行 id 失败（下次可能误判为「人删了」）: %v\n", short(code), err)
 			}
@@ -291,6 +291,17 @@ func reviewRowsDeleted(stored []string, present map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// shouldStoreReviewIDs 判断要不要把"这单在表里现在有哪些行"写回本地库。
+//
+// ★ 人删过的实例**绝不能回写**：那时 ids 是空的，写下去就把"已删"标记抹掉，
+// 下一次 sync 又把它建回来（实测踩到 —— 标记刚种上就被自己的 sync 清空）。
+func shouldStoreReviewIDs(adminDeleted bool, ids, stored []string) bool {
+	if adminDeleted {
+		return false
+	}
+	return !sameStrings(ids, stored)
 }
 
 // sameStrings 比较两个 id 列表（顺序无关）。列表很短（一单几行），直接 O(n²)。
