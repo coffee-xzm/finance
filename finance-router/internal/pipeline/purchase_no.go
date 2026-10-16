@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/coffee/finance-router/internal/config"
 	"github.com/coffee/finance-router/internal/feishu"
@@ -115,10 +116,10 @@ func purchaseNoFromBackfillUUID(ctx context.Context, cfg *config.Config, c *feis
 	return serial
 }
 
-// purchaseNoFromDB 走本地库的精确链路：发票实例 → 采购实例 → 镜像行申请编号。
+// purchaseNoFromDB 走本地库的精确链路：发票实例 → 采购实例 → 申请编号。
 //
-// 为什么读镜像行而不是重新解析审批实例：purchase_sync 里没存申请编号，
-// 而镜像行是连接器写的、一定有这一列（`申请编号`）。读一行最便宜。
+// 取"申请编号"有两支：镜像行（①a，只有 notify 模式有）与**采购申请表行**（①b，
+// 线上代建走这支，见文件头）。
 func purchaseNoFromDB(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	db *store.DB, invoiceInstance string) string {
 
@@ -177,6 +178,99 @@ func purchaseNoFromDB(ctx context.Context, cfg *config.Config, c *feishu.Client,
 		}
 	}
 	return ""
+}
+
+// PurchaseNoBackfillOptions 是「关联采购审批号」回填任务的入参。
+type PurchaseNoBackfillOptions struct {
+	CfgPath string
+	DryRun  bool
+	Force   bool // 已经有值的也重算（默认只补空的）
+}
+
+// BackfillPurchaseNo 给「关联采购审批号」还空着的发票单重算这一列（本地库 + 核对表那一格）。
+//
+// 什么时候需要：2026-10-16 之前这条链路对**线上代建**是死的 ——
+// `purchase_sync.mirror_record_id` 全空（镜像行只有 notify 模式才写），uuid 又不是
+// `invoice-backfill-…`，于是只剩"部门+图读金额唯一命中"能撞，缺件/未提交的单没有金额，
+// 直接留空（实测 24/34 行空）。取值链路已修（见 purchaseNoFromDB 的 ①b），
+// 但**已经存在**的行不会自己变 —— 重跑 `-once` 会被"已处理过，跳过"挡住，
+// 强行走一遍抽取又要重新下载+识别全部附件。这个任务只重算这一列，
+// 并按 `review_record_ids` 精确写回那一个单元格，最省事也最安全。
+func BackfillPurchaseNo(opts PurchaseNoBackfillOptions) error {
+	cfgPath := opts.CfgPath
+	if cfgPath == "" {
+		p, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		cfgPath = p
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	base, _ := cfg.Base(config.BaseReview)
+	appToken, tableID := base.AppToken, cfg.Table(config.BaseReview, "review")
+	hdr := cfg.Field(config.BaseReview, "purchase_approval_no")
+
+	insts, err := db.SyncInstances(ctx, 0)
+	if err != nil {
+		return fmt.Errorf("读本地库失败: %w", err)
+	}
+	var resolved, written, unresolved, noRow int
+	for _, inst := range insts {
+		sub := inst.Sub
+		if sub.PurchaseApprovalNo != "" && !opts.Force {
+			continue
+		}
+		serial := purchaseNoFromDB(ctx, cfg, client, db, sub.InstanceCode)
+		if serial == "" {
+			unresolved++
+			continue
+		}
+		resolved++
+		fmt.Printf("  · %s → %s\n", short(sub.InstanceCode), serial)
+		if len(sub.ReviewRecordIDs) == 0 {
+			noRow++
+		}
+		if opts.DryRun {
+			continue
+		}
+		sub.PurchaseApprovalNo = serial
+		if err := db.UpdateSubmissionMeta(ctx, sub); err != nil {
+			fmt.Printf("    ⚠ 本地库回写失败: %v\n", err)
+			continue
+		}
+		if appToken == "" || tableID == "" || hdr == "" {
+			continue
+		}
+		for _, id := range sub.ReviewRecordIDs {
+			fields := map[string]any{hdr: serial}
+			if err := client.UpdateBitableRecord(ctx, appToken, tableID, id, fields); err != nil {
+				fmt.Printf("    ⚠ 写核对行 %s 失败: %v\n", short(id), err)
+				continue
+			}
+			// 写表也是"服务写入"，进同一条哈希链（见 reviewaudit.go）。
+			noteServiceWriteFields(ctx, db, cfg, id, sub.InstanceCode, fields)
+			written++
+		}
+	}
+	dryNote := ""
+	if opts.DryRun {
+		dryNote = "（dry-run：没写）"
+	}
+	fmt.Printf("\n关联采购审批号回填：解析出 %d 单，写入 %d 行；判不出 %d 单，本地库里没有核对行 %d 单%s\n",
+		resolved, written, unresolved, noRow, dryNote)
+	return nil
 }
 
 // loadPurchaseCandidates 读「27采购申请表」全部行（26 行量级，一次调用）。

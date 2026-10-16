@@ -1101,7 +1101,11 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		return pipeline.RunReviewHistory(cfgPath, instance, 200)
 	case "rebuild-review":
 		return pipeline.RebuildReview(cfgPath, instance, apply)
+	case "purchase-no":
+		return pipeline.BackfillPurchaseNo(pipeline.PurchaseNoBackfillOptions{
+			CfgPath: cfgPath, DryRun: dry, Force: force,
+		})
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no）", task)
 	}
 }
