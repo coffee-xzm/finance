@@ -272,10 +272,23 @@ func (o *ReviewRowObserver) NoteServiceWrite(ctx context.Context, recordID, inst
 	if err != nil {
 		return err
 	}
-	base := map[string]any{}
-	if ok {
-		base = ParseCanonicalFields(snap.FieldsJSON)
+	if !ok {
+		// ★ 还没有基线 → **不要**用"我们写的这几列"造一个残缺快照。
+		//
+		// 实测踩过：新建行时用本次写入的列建了快照，下一次对账读到**整行**，
+		// 那些我们没写的列（飞书自己算的/别的路径写的）全被报成"人工改动"。
+		// 这里只写链（记录服务动作），基线下一次对账读整行时再建。
+		detail, derr := json.Marshal(map[string]any{
+			"changed": writtenChanges(written),
+			"note":    "服务写入（还没有基线，下一次对账建基线）",
+		})
+		if derr != nil {
+			return derr
+		}
+		_, err := o.DB.AppendReviewChain(ctx, "system", recordID, store.ChainReviewService, string(detail))
+		return err
 	}
+	base := ParseCanonicalFields(snap.FieldsJSON)
 	// 把本次写入的字段合并进基线（写 null = 清空 → 删掉这一项）
 	for k, raw := range written {
 		if len(raw) == 0 || string(raw) == "null" {
@@ -289,14 +302,19 @@ func (o *ReviewRowObserver) NoteServiceWrite(ctx context.Context, recordID, inst
 		}
 		base[k] = nv
 	}
+	_, err = o.note(ctx, "system", recordID, instance, store.ChainReviewService,
+		writtenChanges(written), base, "服务写入")
+	return err
+}
+
+// writtenChanges 把"本次写下去的列"整理成链里的 changed 列表。
+func writtenChanges(written map[string]json.RawMessage) []FieldChange {
 	var changed []FieldChange
-	for k := range written {
-		changed = append(changed, FieldChange{Field: k, New: clip(string(written[k]))})
+	for k, v := range written {
+		changed = append(changed, FieldChange{Field: k, New: clip(string(v))})
 	}
 	sort.Slice(changed, func(i, j int) bool { return changed[i].Field < changed[j].Field })
-	_, err = o.note(ctx, "system", recordID, instance, store.ChainReviewService,
-		changed, base, "服务写入")
-	return err
+	return changed
 }
 
 // note 拼 detail（changed + 全量 version）→ 写链 → 更新快照。
@@ -428,8 +446,12 @@ func RunReviewReconcile(cfgPath, instance string, dryRun bool) error {
 	for _, e := range ents {
 		d := store.ParseReviewChainDetail(e.Detail)
 		var fields []string
-		for _, c := range d.Changed {
-			fields = append(fields, fmt.Sprintf("%s=%s", c.Field, dash(c.New)))
+		for i, c := range d.Changed {
+			if i >= 3 {
+				fields = append(fields, fmt.Sprintf("等 %d 处", len(d.Changed)))
+				break
+			}
+			fields = append(fields, fmt.Sprintf("%s=%s", c.Field, clip(c.New)))
 		}
 		fmt.Printf("  %s  %s  %s\n", e.At, short(e.EntityID), strings.Join(fields, "，"))
 	}

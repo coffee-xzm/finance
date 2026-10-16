@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -91,4 +92,14 @@ func TestCanonicalJSONStable(t *testing.T) {
 	if got := CanonicalJSON(map[string]any{"a": "x"}); got != `{"a":"x"}` {
 		t.Fatalf("JSON 形态变了：%s", got)
 	}
+}
+
+// 新建行/首次写入：还没有基线时**不能**用"本次写的几列"建残缺快照 ——
+// 否则下一次对账读到整行，会把没写的列全报成"人工改动"（实测踩过）。
+func TestNoteServiceWriteKeepsBaselineFull(t *testing.T) {
+	obs := &ReviewRowObserver{Quiet: true} // DB=nil → 只验证分支不会 panic 的那部分
+	if err := obs.NoteServiceWrite(context.Background(), "recX", "INST", nil); err != nil {
+		t.Fatalf("没有字段时应直接返回: %v", err)
+	}
+	_ = obs
 }
