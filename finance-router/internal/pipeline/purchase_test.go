@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/coffee/finance-router/internal/config"
@@ -295,6 +296,74 @@ func TestBuildInvoiceFormNameOptional(t *testing.T) {
 	}
 	if got := invoiceName(cfg, &purchaseInfo{Items: []purchaseItem{{Name: "QWER"}}}); got != "QWER" {
 		t.Errorf("后缀为空时名称 = %q，应为 QWER", got)
+	}
+}
+
+// TestBuildInvoiceFormMaterialAndFundSource 锁住 2026-10-16 补上的两项预填：
+// 「物资种类」← 采购类别、「资金来源」← 流水登记单的金额来源。
+//
+// 起因：线上代建**只**预填购买人/部门/名称，这两项一直是空的 —— 实测 34 行
+// 「报销核对」里 12 行「物资种类」空着，全是待提交的代建单。
+func TestBuildInvoiceFormMaterialAndFundSource(t *testing.T) {
+	cfg := &config.Config{Dict: config.DefaultDict()}
+	mtID := cfg.Control(config.RoleInvoiceCollect, "material_type")
+	fsID := cfg.Control(config.RoleInvoiceCollect, "fund_source")
+
+	// ① 判得出：机械成品件 → 机械外购件；学校报销 → 流动资金
+	form, notes := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1",
+		Category: "机械成品件", LedgerFundSource: "学校报销",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+
+	mt := formItem(t, form, mtID)
+	if mt == nil {
+		t.Fatalf("「物资种类」未预填：%#v", form)
+	}
+	if mt["type"] != "radioV2" {
+		t.Errorf("「物资种类」类型 = %v，应为 radioV2", mt["type"])
+	}
+	if want := cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", "机械外购件"); mt["value"] != want {
+		t.Errorf("「物资种类」= %v，应为 %v（选项 value）", mt["value"], want)
+	}
+
+	fs := formItem(t, form, fsID)
+	if fs == nil {
+		t.Fatalf("「资金来源」未预填：%#v", form)
+	}
+	if want := cfg.OptionValue(config.RoleInvoiceCollect, "资金来源", "流动资金"); fs["value"] != want {
+		t.Errorf("「资金来源」= %v，应为 %v（选项 value）", fs["value"], want)
+	}
+	joined := strings.Join(notes, " ")
+	if !strings.Contains(joined, "物资种类 = 机械外购件") || !strings.Contains(joined, "资金来源 = 流动资金") {
+		t.Errorf("说明里应写明映射来源，实际: %v", notes)
+	}
+
+	// ② 判不出：采购类别=其他 / 金额来源不认识 → 宁留空，并留下说明
+	form2, notes2 := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1",
+		Category: "其他", LedgerFundSource: "不知从哪来的钱",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+	if formItem(t, form2, mtID) != nil {
+		t.Error("「采购类别=其他」不该猜出一个物资种类")
+	}
+	if formItem(t, form2, fsID) != nil {
+		t.Error("金额来源没有映射时不该猜出一个资金来源")
+	}
+	joined2 := strings.Join(notes2, " ")
+	if !strings.Contains(joined2, "其他") || !strings.Contains(joined2, "不知从哪来的钱") {
+		t.Errorf("判不出时应在说明里写明原因，实际: %v", notes2)
+	}
+
+	// ③ 一个来源都没有（如没读登记单）→ 不写该控件、也不产生噪音说明
+	form3, notes3 := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1"}, map[string]string{"视觉组": "od-0"}, nil)
+	if formItem(t, form3, mtID) != nil || formItem(t, form3, fsID) != nil {
+		t.Error("没有采购类别/金额来源时不该预填这两项")
+	}
+	for _, n := range notes3 {
+		if strings.Contains(n, "物资种类") || strings.Contains(n, "资金来源") {
+			t.Errorf("来源为空时不该有这两项的说明: %q", n)
+		}
 	}
 }
 

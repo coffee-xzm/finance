@@ -53,10 +53,14 @@ type purchaseInfo struct {
 	ProjectApproverID   string
 	ApproverOpenID      string
 	ProjectApproverName string // 仅用于日志/人读，不写表
-	Items               []purchaseItem
-	Images              []string // 「商品图片」的临时直链（24h 有效，用来转存成附件）
-	StartTimeMS         int64
-	FinishTimeMS        int64
+	// LedgerFundSource 是**流水登记单**里的「金额来源」（登记人选的），只用来预填发票单的
+	// 「资金来源」。采购审批表单里没有"钱从哪来"这个控件，所以只能从流水侧取；
+	// 一笔采购有多行流水时取第一条非空值（同一笔采购的钱来源应当一致）。
+	LedgerFundSource string
+	Items            []purchaseItem
+	Images           []string // 「商品图片」的临时直链（24h 有效，用来转存成附件）
+	StartTimeMS      int64
+	FinishTimeMS     int64
 }
 
 type purchaseItem struct {
@@ -1147,13 +1151,19 @@ func createInvoiceDraft(ctx context.Context, cfg *config.Config, client *feishu.
 
 // buildInvoiceForm 组装代建发票单要预填的表单，并返回给人看的说明。
 //
-// 预填三类（对齐「27发票收集」的表单控件 id，见 config 字典 controls.invoice_collect）：
+// 预填（对齐「27发票收集」的表单控件 id，见 config 字典 controls.invoice_collect）：
 //
 //	购买人         = 采购审批的提交人
 //	物资所属部门   = 项目组经 rules.dept_alias 映射后的部门
 //	名称           = <采购审批的「项目名称」> + purchase_to_invoice.name_suffix
 //	                 （线上字段名是「名称（选填，采购提示）」，后缀用来标明
 //	                   "这张发票单是哪笔采购带出来的"，如「测试-采购审批」）
+//	物资种类       = 采购审批的「采购类别」经 rules.purchase_category_map 映射
+//	资金来源       = 流水登记单的「金额来源」经 rules.fund_source_map 映射
+//
+// ★ 2026-10-16：后两项线上代建**一直没预填**（只有批量补开脚本 cmd/invoice-backfill
+// 会填）→ 12 张代建单在「报销核对」里「物资种类」空着（本人提交前它就是空的）。
+// 现在补齐，映射表与补开脚本同一套（见 invoicebackfill.materialTypeText）。
 //
 // 取不到值的控件**不写**（留空让发起人自己填），不写空串占位。
 // 纯函数：不碰网络，便于单测覆盖。
@@ -1180,6 +1190,32 @@ func buildInvoiceForm(cfg *config.Config, info *purchaseInfo,
 		// 「付款记录」= 流水登记里的转账截图（已上传审批系统换到的 file code）
 		form = append(form, map[string]any{"id": id, "type": "attachmentV2", "value": payTokens})
 		notes = append(notes, fmt.Sprintf("付款记录 = %d 张转账截图", len(payTokens)))
+	}
+	if id := cfg.Control(config.RoleInvoiceCollect, "material_type"); id != "" {
+		// 判不出（如「采购类别=其他」、老实例没读到类别）就留空 —— 宁留空不猜。
+		if text := cfg.Dict.Rules.PurchaseCategoryMap[info.Category]; text != "" {
+			if v := cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", text); v != "" {
+				form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
+				notes = append(notes, fmt.Sprintf("物资种类 = %s（采购类别=%s）", text, info.Category))
+			} else {
+				notes = append(notes, fmt.Sprintf("⚠ 物资种类 %q 在字典 options 里没有 value，留空", text))
+			}
+		} else if info.Category != "" {
+			notes = append(notes, fmt.Sprintf("物资种类：采购类别 %q 没有映射，留空由提交人自己选", info.Category))
+		}
+	}
+	if id := cfg.Control(config.RoleInvoiceCollect, "fund_source"); id != "" {
+		if text := cfg.Dict.Rules.FundSourceMap[info.LedgerFundSource]; text != "" {
+			if v := cfg.OptionValue(config.RoleInvoiceCollect, "资金来源", text); v != "" {
+				form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
+				notes = append(notes, fmt.Sprintf("资金来源 = %s（金额来源=%s）", text, info.LedgerFundSource))
+			} else {
+				notes = append(notes, fmt.Sprintf("⚠ 资金来源 %q 在字典 options 里没有 value，留空", text))
+			}
+		} else if info.LedgerFundSource != "" {
+			notes = append(notes,
+				fmt.Sprintf("资金来源：金额来源 %q 没有映射，留空由提交人自己选", info.LedgerFundSource))
+		}
 	}
 	if id := cfg.Control(config.RoleInvoiceCollect, "name"); id != "" {
 		if v := invoiceName(cfg, info); v != "" {

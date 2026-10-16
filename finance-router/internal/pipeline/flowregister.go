@@ -1258,6 +1258,11 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 			continue
 		}
 		rff := parseFlowForm(cfg, rws)
+		// 「金额来源」只有登记单里有（采购审批表单没有这个控件）→ 拿来预填发票单的
+		// 「资金来源」。多行流水取第一条非空值：同一笔采购的钱来源应当一致。
+		if info.LedgerFundSource == "" && rff.Source != "" {
+			info.LedgerFundSource = rff.Source
+		}
 		for i, u := range rff.Screenshots {
 			tok, err := downloadAndUploadApprovalFile(ctx, client, u,
 				fmt.Sprintf("付款截图-%s-%d", short(code), i+1))
