@@ -1001,6 +1001,31 @@ func resolveDates(files []FileMeta) {
 		}
 	}
 	if ref == "" {
+		// ★ 2026-10-16（按 docs/30-review/17 的原设计补上）：同笔业务里**没有任何带年份的
+		//   单据**时，退回**系统时间**当基准。风险是"1 月报销去年 12 月的单"会被补成今年，
+		//   所以这里只当最后一道兜底，并留一条日志让人能追。
+		ref = time.Now().Format("2006-01-02")
+		used := false
+		for i := range files {
+			f := &files[i]
+			if f.OCR == nil || f.OCR.Date == "" || match.HasYear(f.OCR.Date) {
+				continue
+			}
+			if fixed, ok := match.InferYear(f.OCR.Date, ref); ok {
+				raw := f.OCR.Date
+				f.OCR.Date = fixed
+				mark := fmt.Sprintf("年份按系统时间(%s)推断（同笔业务没有带年份的单据，票面只有 %s）", ref, raw)
+				if f.Note != "" {
+					f.Note += "；" + mark
+				} else {
+					f.Note = mark
+				}
+				used = true
+			}
+		}
+		if used {
+			fmt.Printf("      ⚠ 年份按系统时间推断（同笔业务无带年份的单据，基准 %s）—— 报销滞后时可能差一年\n", ref)
+		}
 		return
 	}
 	for i := range files {

@@ -320,7 +320,9 @@ func Load(path string) (*Config, error) {
 		c.PDF.Rasterizer = "pdftoppm"
 	}
 	if c.PDF.DPI == 0 {
-		c.PDF.DPI = 150
+		// ★ 2026-10-16 与 docs/12 的裁定对齐：150 会漏读小字，兜底也用 300
+		//   （线上 config.yml 本来显式写着 300，这里只是"配置缺这一段"时的兜底）。
+		c.PDF.DPI = 300
 	}
 	if c.PDF.MaxPages == 0 {
 		c.PDF.MaxPages = 5
@@ -339,10 +341,12 @@ func Load(path string) (*Config, error) {
 		c.Export.MaxFilesPerBatch = 2000
 	}
 	if c.DetailByKind == nil {
+		// ★ 2026-10-16 与 docs/29 的实测对齐：order/payment 在 low 下
+		//   支付宝交易号完全读不出来 → 兜底也改成 high。
 		c.DetailByKind = map[string]string{
 			"invoice": "high",
-			"order":   "low",
-			"payment": "low",
+			"order":   "high",
+			"payment": "high",
 		}
 	}
 	return &c, nil
