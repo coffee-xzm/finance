@@ -60,6 +60,10 @@
 3. 该采购**全部**流水行的登记都 `flow_register.state=applied` → 才代建「27发票收集」并退回发起人。
    ⚠ 老单兜底：没有 `flow_register` 留痕的历史单仍按「流水审批ID 非空」判断，**可能提前开票**（已知取舍）。详见 docs/46。
 4. 代建单显式 `allow_submit_again=false`：只剩「提交」一个动作（"再次提交"会另开一张新单）。详见 docs/41。
+   预填 5 项：**购买人**（采购提交人）、**物资所属部门**（项目组经 `dept_alias`）、**名称**（费用明细名 + 后缀）、
+   **物资种类**（采购类别经 `purchase_category_map`）、**资金来源**（流水登记单的金额来源经 `fund_source_map`）；
+   判不出就留空由提交人自己选（如「采购类别=其他」）。**2026-10-16 才补上后两项** —— 之前线上代建只填前三个，
+   12 张待提交单在「报销核对」里「物资种类」一直空着（只有批量补开脚本 `cmd/invoice-backfill` 会填）。
 5. 发票单被撤销/拒绝 → 清掉采购↔发票的关联，之后**可以重新开票**。详见 docs/48 §。
 
 ## 4. 发票单与「报销核对」
@@ -128,7 +132,7 @@
 
 | # | 事项 | 状态 |
 |---|---|---|
-| 1 | **管理员改了什么要留痕**（键列/服务自有列被人改过 → 记录 + 对账，必要时改回） | **设计已定，待实现**（见 §10） |
+| 1 | **管理员改了什么要留痕**（键列/服务自有列被人改过 → 记录 + 对账，必要时改回） | **已实现**：记录 + 对账每轮跑；"改回"只在 `rebuild-review -task-apply`（默认不写）。见 §10 |
 | 2 | 老单（无 `flow_register` 留痕）仍可能提前开票 | 已知取舍，要收紧得人工补留痕 |
 | 3 | `docs/36` 提的「键列设为服务自有列」至今未做 | 同上（与 #1 一起做更合适） |
 | 4 | 发票收齐前的"部分材料"不对账；同一张票的第二次提交只判重复 | 现状接受 |
@@ -139,7 +143,7 @@
 ```bash
 # 构建 / 部署（本机有 Go，机器人没有）
 finance-router/scripts/build.sh                 # → bin/serve（版本 = <commit>-src<hash>-<ts>，随 git 入库）
-ROBOT=wdr@<ip> finance-router/scripts/push-to-robot.sh --no-commit
+SSHPASS=<密码> ROBOT=wdr@<ip> finance-router/scripts/push-to-robot.sh --no-commit
 finance-router/scripts/serve-ctl.sh status|restart|logs
 
 # 一次性运维任务（机器人上就用 bin/serve）
@@ -157,6 +161,9 @@ bin/serve -once <实例code>                       # 单实例走一遍处理（
 ```
 
 - 本地库在 `finance-router/data/finance.db`（自动备份到 `backup/`，保留 14 份）。
+- **机器人地址会变**：2026-10-08 从 `192.168.1.3` 变成 `172.22.66.19`，**2026-10-16 又变回 `192.168.1.3`**
+  （`172.22.66.19` 连接超时）。只认**密码登录**（`SSHPASS=wdr`，没有可用的密钥）；
+  不写 `ROBOT=` 时脚本按 `wdr`(MagicDNS) → `192.168.1.3` → `172.22.66.19` 顺序探活。
 - 日志：机器人 `~/robo_logs/log6/serve_*.log`；只读诊断脚本在 `finance-router/.scratch/*`（不进 git）。
 - 服务**必须单实例**（长连接不广播）；停进程用 pidfile（`serve-ctl.sh`），不要 pkill。
 
