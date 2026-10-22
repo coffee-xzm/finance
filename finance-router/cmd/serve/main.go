@@ -746,8 +746,9 @@ func (s *service) process(ctx context.Context, j job) {
 		//   时点必须在"提交后、审批人处理前"（PENDING、且还没被我们退过）——
 		//   一旦通过就退不回去了。
 		if strings.EqualFold(j.Status, "PENDING") {
-			if err := pipeline.BouncePurchaseMultiImages(ctx, s.cfg, j.InstanceCode); err != nil {
-				fmt.Printf("  ⚠ 采购 %s 明细图片检查失败（不拦截，交人工）: %v\n",
+			// ★ 2026-10-22 起同一个入口还检查「是否有多张订单」与明细条数是否一致。
+			if err := pipeline.BouncePurchaseFormChecks(ctx, s.cfg, j.InstanceCode); err != nil {
+				fmt.Printf("  ⚠ 采购 %s 表单检查失败（不拦截，交人工）: %v\n",
 					short(j.InstanceCode), err)
 			}
 		}

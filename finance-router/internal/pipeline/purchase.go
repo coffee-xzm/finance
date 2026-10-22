@@ -47,6 +47,15 @@ type purchaseInfo struct {
 	ProjectGroup  string
 	Category      string
 	ProjectName   string
+	// MultiOrder 是「是否有多张订单」（radioV2，值就是「是」/「否」）。
+	//
+	// ★ 2026-10-22 新增控件（required）。语义：**这张采购单最终会不会有多张订单**
+	//   （= 会不会有多张订单截图/多次付款）。本系统"一条费用明细 = 一个订单"（一条明细
+	//   一行流水、一张商品图片、一张登记单），所以它必须和费用明细条数一致：
+	//   多条明细 ⇔ 是；只有一条 ⇔ 否。选了「否」却填了多条明细（或反之）→ 提交时打回，
+	//   见 purchasecheck.go。
+	//   老实例（2026-10-22 之前提交的）没有这个控件 → 空串，不参与判断。
+	MultiOrder string
 	// ★ 2026-10-13 新表单第三个关联控件「项目审批负责人」（contact 人员）。
 	//   ProjectApproverID 是控件给的原样 ID（实测是 user_id），ApproverOpenID 是解析结果，
 	//   写采购申请表的**人员**列只能用 open_id。
@@ -129,7 +138,7 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	// 「项目审批负责人」（contact 控件）要换成 open_id 才能写进人员列。
 	resolveApproverOpenID(ctx, client, info)
 	// ★ 2026-10-14 口径：一条明细只能填一张商品图片，多了**提交时就该被退回**
-	//   （见 BouncePurchaseMultiImages）。真走到"已通过"这里说明那一步没拦住
+	//   （见 BouncePurchaseFormChecks）。真走到"已通过"这里说明那一步没拦住
 	//   （例如审批节点是自动通过、没有 PENDING 事件）—— 不能丢图，但必须大声说。
 	if over := CheckItemImageOverflow(info); len(over) > 0 {
 		var parts []string
@@ -139,6 +148,13 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 		fmt.Printf("  ⚠ 采购 %s 有 %d 条明细的商品图片多于 1 张（本该在提交时被退回）：%s\n"+
 			"     ↳ 仍按明细原样落表，请人工确认这几行的「商品图片」\n",
 			short(info.InstanceCode), len(over), strings.Join(parts, "、"))
+	}
+	// ★ 2026-10-22 同理：「是否有多张订单」与明细条数不符，本该在提交时被打回。
+	//   到了"已通过"就只能告警（不能撤回审批），下游仍按明细原样落表。
+	if reason := CheckMultiOrderMismatch(info); reason != "" {
+		fmt.Printf("  ⚠ 采购 %s 的表单自相矛盾（本该在提交时被退回）：%s\n"+
+			"     ↳ 仍按明细原样落表，请人工确认这笔采购到底有几张订单\n",
+			short(info.InstanceCode), reason)
 	}
 	approverLog := info.ProjectApproverName
 	if approverLog == "" {
@@ -562,6 +578,10 @@ func parsePurchase(detail *feishu.InstanceDetail) (*purchaseInfo, error) {
 			info.Category = firstString(w.Value)
 		case strings.Contains(w.Name, "项目名称"):
 			info.ProjectName = firstString(w.Value)
+		case strings.Contains(w.Name, "多张订单"):
+			// 「是否有多张订单」（2026-10-22 新增，radioV2 值是「是」/「否」）。
+			// 老实例没有这个控件 → 读不到，保持空串（不参与一致性判断）。
+			info.MultiOrder = strings.TrimSpace(firstString(w.Value))
 		case w.Type == "fieldList":
 			info.Items = parseFieldList(w.Value)
 		case w.Type == "attachmentV2" && strings.Contains(w.Name, "商品图片"):
