@@ -118,6 +118,14 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	if err != nil {
 		return fmt.Errorf("读采购实例 %s: %w", opts.Instance, err)
 	}
+	// ★ 2026-10-26：被**级联作废**过的采购立了墓碑（draft_state=voided）→ 绝不再重建行。
+	//   否则补漏扫描把"已通过但本地没处理过"的采购重新跑一遍，刚删掉的行又长回来。
+	if !opts.Force {
+		if prev, ok, _ := db.GetPurchase(ctx, opts.Instance); ok && prev.DraftState == "voided" {
+			fmt.Printf("  ⊘ 采购 %s 已被级联作废 → 跳过（要重建请用 -force）\n", short(opts.Instance))
+			return nil
+		}
+	}
 	if !opts.Force {
 		if prev, ok, err := db.GetPurchase(ctx, opts.Instance); err == nil && ok &&
 			prev.InvoiceInstanceCode != "" && prev.DraftState == "awaiting_applicant" {

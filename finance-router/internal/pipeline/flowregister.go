@@ -1199,6 +1199,11 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		fmt.Printf("  = 发票单已代建过（%s），跳过\n", short(prev.InvoiceInstanceCode))
 		return nil
 	}
+	// ★ 2026-10-26：级联作废过的采购（墓碑）不再开票。
+	if prev.DraftState == "voided" {
+		fmt.Printf("  ⊘ 采购 %s 已被级联作废 → 不再开票\n", short(purchaseCode))
+		return nil
+	}
 	flowBase, hasFlow := cfg.Base(config.BaseFlow)
 	ledgerTbl := cfg.Table(config.BaseFlow, "ledger")
 	if !hasFlow || ledgerTbl == "" {

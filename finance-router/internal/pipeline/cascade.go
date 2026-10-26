@@ -217,6 +217,19 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 			if n > 0 {
 				fmt.Printf("    ⊖ 采购 %s：删掉 %d 行（收支表 + 采购申请表）\n", short(pl.Purchase), n)
 			}
+			// ★ 立个墓碑：purchase_sync 不能就这么消失。
+			//   否则**补漏扫描**（cmd/serve/catchup.go）下次扫到这张"已通过但本地没处理过"
+			//   的采购，会把流水行/申请行/登记单重新建出来 —— 刚作废的东西又活了（实测风险，
+			//   扫描窗口是最近若干天）。
+			if e := db.UpsertPurchase(ctx, store.PurchaseSync{
+				PurchaseInstanceCode: pl.Purchase,
+				PurchaseStatus:       "VOIDED",
+				DraftState:           "voided",
+				LastError: fmt.Sprintf("级联作废：%s %s 被撤回（%s）",
+					roleLabel(role), short(instanceCode), dashOr(invoiceCode)),
+			}); e != nil {
+				errs = append(errs, fmt.Sprintf("写作废墓碑: %v", e))
+			}
 		}
 	}
 	for _, r := range pl.Registers {
