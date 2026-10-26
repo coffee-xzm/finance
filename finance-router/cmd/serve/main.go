@@ -753,14 +753,30 @@ func (s *service) process(ctx context.Context, j job) {
 			}
 		}
 		if !strings.EqualFold(j.Status, "APPROVED") {
+			// ★ 2026-10-26 用户口径：**被撤回 → 整条链路一起作废**
+			//   （撤回下游的采购/登记/发票实例 + 删掉各表里我们写过的行）。
+			//   以前这里只清采购自己写的行，登记单/发票单还"活着"。
+			//   「已拒绝」不算：那是审批人否了这笔采购，只清采购自己写的行（老口径）。
+			if store.IsWithdrawnState(j.Status) {
+				if err := pipeline.CascadeVoidWithTimeout(ctx, s.cfg, j.Role, j.InstanceCode); err != nil {
+					fmt.Printf("  ⚠ 采购实例 %s 已撤回，但级联作废没做完（可稍后重跑）: %v\n",
+						short(j.InstanceCode), err)
+				}
+				s.processed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventAccepted, "采购被撤回：已级联撤回下游并删行")
+				return
+			}
 			if store.IsRejectedState(j.Status) {
 				if n, err := pipeline.PurgePurchase(ctx, s.cfg, j.InstanceCode); err != nil {
-					fmt.Printf("  ⚠ 采购实例 %s 已作废，但清理它写的行失败（可稍后重跑）: %v\n",
+					fmt.Printf("  ⚠ 采购实例 %s 已被拒，但清理它写的行失败（可稍后重跑）: %v\n",
 						short(j.InstanceCode), err)
 				} else if n > 0 {
-					fmt.Printf("  ⊖ 采购实例 %s 已作废 → 删掉它写的 %d 行（流水/采购申请表）\n",
+					fmt.Printf("  ⊖ 采购实例 %s 已被拒 → 删掉它写的 %d 行（流水/采购申请表）\n",
 						short(j.InstanceCode), n)
 				}
+				s.processed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventAccepted, "采购被拒：已删除它写的行")
+				return
 			}
 			fmt.Printf("  − 采购实例 %s 状态 %s，非已通过 → 不处理\n",
 				short(j.InstanceCode), store.StateWord(j.Status))
@@ -804,6 +820,17 @@ func (s *service) process(ctx context.Context, j job) {
 			return
 		}
 		if !strings.EqualFold(j.Status, "APPROVED") && store.StateWord(j.Status) != "已通过" {
+			// ★ 2026-10-26 用户口径：登记单被**撤回/取消**（不是被审批人拒绝，那种走上面
+			//   的「个人垫付」分支）→ 整条链路一起作废。
+			if store.IsWithdrawnState(j.Status) {
+				if err := pipeline.CascadeVoidWithTimeout(ctx, s.cfg, j.Role, j.InstanceCode); err != nil {
+					fmt.Printf("  ⚠ 流水登记 %s 已作废，但级联作废没做完（可稍后重跑）: %v\n",
+						short(j.InstanceCode), err)
+				}
+				s.processed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventAccepted, "流水登记作废：已级联撤回下游并删行")
+				return
+			}
 			fmt.Printf("  − 流水登记 %s 状态 %s，非已通过 → 不处理\n",
 				short(j.InstanceCode), store.StateWord(j.Status))
 			return
@@ -829,7 +856,21 @@ func (s *service) process(ctx context.Context, j job) {
 	// 这一步必须在"已处理过 → 跳过"**之前**：一单通常是先以"审批中"被处理入库，
 	// 之后才被驳回；若先撞上"已处理过"就直接 return，退回永远清不掉，
 	// 而且它占用的发票号码会一直锁着，队员改正后重交会被误判成重复报销。
+	// ★ 2026-10-26 用户口径：**被撤回 → 整条链路一起作废**（这一支主要处理发票单，
+	//   采购/登记在上面各自的分支里已经处理过）：撤回还活着的下游实例 +
+	//   删掉采购侧/发票侧表里我们写过的行 + 清本地留痕。
+	if store.IsWithdrawnState(j.Status) {
+		if err := pipeline.CascadeVoidWithTimeout(ctx, s.cfg, j.Role, j.InstanceCode); err != nil {
+			fmt.Printf("  ⚠ 实例 %s 已撤回，但级联作废没做完（可稍后重跑）: %v\n",
+				short(j.InstanceCode), err)
+		}
+		fmt.Printf("  ⊖ 实例 %s 被撤回 → 已级联作废（释放它占用的发票号码）\n", short(j.InstanceCode))
+		s.processed.Add(1)
+		s.markEvent(ctx, j.EventID, store.EventAccepted, "被撤回：已级联撤回下游并删行")
+		return
+	}
 	if store.IsRejectedState(j.Status) {
+		// 「已拒绝」= 审批人觉得这单有问题，改完能重开票 → 只清自己 + 清采购↔发票关联（老口径）。
 		if err := s.db.DeleteInstance(ctx, j.InstanceCode); err != nil {
 			fmt.Printf("  ✗ 剔除失败: %v\n", err)
 			s.failed.Add(1)
@@ -1108,7 +1149,13 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		})
 	case "audit-note":
 		return pipeline.AnnotateFalseHumanEdits(cfgPath, dry)
+	case "cascade":
+		// 默认只预演（只读）；加 -task-apply 才真的撤回 + 删行。
+		if !apply {
+			return pipeline.DescribeCascadeTask(cfgPath, instance)
+		}
+		return pipeline.CascadeTask(cfgPath, instance)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note | cascade）", task)
 	}
 }

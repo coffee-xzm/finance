@@ -105,6 +105,8 @@ var stateAlias = map[string]string{
 	"DELETED":    "已删除",
 	"REVERTED":   "已撤销",
 	"TERMINATED": "已终止",
+	// 有的回调/历史数据直接给 WITHDRAWN（飞书审批定义里叫"撤回"）→ 与 CANCELED 同义。
+	"WITHDRAWN": "已撤回",
 }
 
 // StateWord 把飞书状态枚举转成表里的中文。
@@ -135,11 +137,31 @@ var allowedTransitions = map[string][]string{
 //	漏掉的后果是该单永远留在核对表里，占着发票号码。
 var rejectedStates = map[string]bool{
 	"已拒绝": true, "已撤回": true, "已撤销": true, "已终止": true, "已删除": true,
+	// 原始中文直接给"已取消"时也算（StateWord 会把 CANCELED 归到"已撤回"，这个键是兜底）。
+	"已取消": true,
 }
 
 // IsRejectedState 判断原始状态（飞书枚举或中文）是否属于"该剔除"。
 func IsRejectedState(raw string) bool {
 	return rejectedStates[StateWord(raw)]
+}
+
+// withdrawnStates 是"**被发起人撤回/取消**"这一族状态 —— 区别于「已拒绝」。
+//
+// 为什么要分开（用户 2026-10-26 口径）：
+//   - **已拒绝** = 审批人觉得这单有问题，让人改 —— 发票单被拒后仍然"改完能重开票"，
+//     流水登记被拒 = 这笔由个人垫付（老口径，见 docs/42）；
+//   - **已撤回/已撤销/已取消/已删除/已终止** = 这单不要了 —— 整条链路一起作废
+//     （撤回下游实例 + 删掉各表里我们写过的行，见 pipeline.CascadeVoid）。
+//
+// 飞书把 CANCELED 映射成「已撤回」（见 stateAlias），所以"取消草稿"也走这一族。
+var withdrawnStates = map[string]bool{
+	"已撤回": true, "已撤销": true, "已取消": true, "已终止": true, "已删除": true,
+}
+
+// IsWithdrawnState 判断是否属于"被撤回/取消"（不含「已拒绝」）。
+func IsWithdrawnState(raw string) bool {
+	return withdrawnStates[StateWord(raw)]
 }
 
 // TransitionResult 是一次状态跃迁的结果。

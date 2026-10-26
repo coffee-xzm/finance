@@ -104,6 +104,25 @@ func (s *service) catchUpSweep(ctx context.Context) {
 			switch {
 			case a.Role == config.RolePurchase:
 				if !approved {
+					// ★ 2026-10-26：**作废（撤回/拒绝）的采购**也要补跑级联作废 ——
+					//   断网/停机期间漏掉的作废事件靠这里补；本地没有 purchase_sync
+					//   = 我们从没写过行，没什么可清，直接跳过。
+					if store.IsRejectedState(status) {
+						if _, ok, _ := s.db.GetPurchase(ctx, code); !ok {
+							continue
+						}
+						if !sweepFirstSeen(code) {
+							continue
+						}
+						if store.IsWithdrawnState(status) {
+							fmt.Printf("  ⟳ 补漏：采购 %s（%s）→ 补跑级联作废\n",
+								short(code), store.StateWord(status))
+						} else {
+							fmt.Printf("  ⟳ 补漏：采购 %s（%s）→ 补跑删行\n",
+								short(code), store.StateWord(status))
+						}
+						break
+					}
 					continue
 				}
 				if prev, ok, _ := s.db.GetPurchase(ctx, code); ok {
@@ -138,6 +157,18 @@ func (s *service) catchUpSweep(ctx context.Context) {
 						continue
 					}
 					fmt.Printf("  ⟳ 补漏：流水登记 %s（%s）→ 补跑被拒清理\n",
+						short(code), store.StateWord(status))
+					break
+				}
+				// ★ 2026-10-26：撤回/取消（不是审批人拒绝）→ 整条链路级联作废。
+				if store.IsRejectedState(status) {
+					if _, ok, _ := s.db.GetFlowRegister(ctx, code); !ok {
+						continue
+					}
+					if !sweepFirstSeen(code) {
+						continue
+					}
+					fmt.Printf("  ⟳ 补漏：流水登记 %s（%s）→ 补跑级联作废\n",
 						short(code), store.StateWord(status))
 					break
 				}

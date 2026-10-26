@@ -178,3 +178,31 @@ func TestStateWordMapping(t *testing.T) {
 	t.Log("✓ 状态词映射正确")
 	_ = fmt.Sprint()
 }
+
+// TestWithdrawnVsRejected 撤回类与「已拒绝」必须区分开：
+// 撤回 → 整条链路级联作废；拒绝 → 只剔自己（发票还能重开票、登记=个人垫付）。
+func TestWithdrawnVsRejected(t *testing.T) {
+	withdrawn := []string{"WITHDRAWN", "REVERTED", "CANCELED", "TERMINATED", "DELETED",
+		"已撤回", "已撤销", "已取消", "已终止", "已删除"}
+	for _, s := range withdrawn {
+		if !IsWithdrawnState(s) {
+			t.Errorf("%s 应判为撤回类", s)
+		}
+		if !IsRejectedState(s) {
+			t.Errorf("%s 也应属于「该剔除」的集合", s)
+		}
+	}
+	// 「已拒绝」在剔除集合里，但**不是**撤回类
+	if !IsRejectedState("REJECTED") || !IsRejectedState("已拒绝") {
+		t.Error("REJECTED 应属于该剔除的集合")
+	}
+	if IsWithdrawnState("REJECTED") || IsWithdrawnState("已拒绝") {
+		t.Error("REJECTED 不该被当成撤回（否则发票被拒会误触发全链路作废）")
+	}
+	// 正常状态都不算
+	for _, s := range []string{"PENDING", "APPROVED", "审批中", "已通过", ""} {
+		if IsWithdrawnState(s) || IsRejectedState(s) {
+			t.Errorf("%q 不该被判为作废", s)
+		}
+	}
+}
