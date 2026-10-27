@@ -608,7 +608,8 @@ func AnnotateFalseHumanEdits(cfgPath string, dryRun bool) error {
 	seen := map[string]bool{}
 	var skipped []string
 	for _, e := range ents {
-		if coveredChain[e.ID] {
+		if coveredChain[e.ID] || coveredRecord[e.EntityID] {
+			// 这条链记录（或它这一行的历史）已经在老说明里声明过了 → 不重复列。
 			continue
 		}
 		d := store.ParseReviewChainDetail(e.Detail)
