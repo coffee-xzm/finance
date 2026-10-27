@@ -687,9 +687,13 @@ func driftReason(changes []store.ReviewFieldChange) string {
 
 var (
 	reFileToken = regexp.MustCompile(`"file_token":"([^"]+)"`)
-	reAvatarCDN = regexp.MustCompile(`//s[0-9]+-`)
-	reJSONText  = regexp.MustCompile(`"text":"([^"]*)"`)
-	reJSONLink  = regexp.MustCompile(`"link":"([^"]*)"`)
+	// 头像整串都可能变（CDN 分片 s1-/s2-/s3- 会变，用户换头像时文件版本也会变）；
+	// detail 里被 clip 到 120 字后，人员字段通常只剩头像这一截可见 → 整串抹掉再比。
+	reAvatarURL = regexp.MustCompile(`"avatar_url":"[^"]*"?`)
+	// 注意：detail 里的 Old/New 会被 clip 到 120 字，可能**截断在字符串中间**
+	// （例如 `"text":"26332000004669` 没有收尾的引号），所以这里的引号必须是可选的。
+	reJSONText = regexp.MustCompile(`"text":"([^"]*)`)
+	reJSONLink = regexp.MustCompile(`"link":"([^"]*)`)
 )
 
 // driftReasonOf 判断单个字段的改动是不是漂移。
@@ -706,8 +710,9 @@ func driftReasonOf(c store.ReviewFieldChange) string {
 	}
 	// ② 人员：只有头像 CDN 分片变了
 	if strings.Contains(old, "avatar_url") || strings.Contains(new, "avatar_url") {
-		if reAvatarCDN.ReplaceAllString(old, "//sN-") == reAvatarCDN.ReplaceAllString(new, "//sN-") {
-			return "只有头像 CDN 分片变"
+		if reAvatarURL.ReplaceAllString(old, `"avatar_url":""`) ==
+			reAvatarURL.ReplaceAllString(new, `"avatar_url":""`) {
+			return "只有头像（CDN 分片/版本）变"
 		}
 	}
 	// ③ 链接/文本：同一个值的不同写法（折成文本后相同）
