@@ -1149,6 +1149,9 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		})
 	case "audit-note":
 		return pipeline.AnnotateFalseHumanEdits(cfgPath, dry)
+	case "repair-images":
+		// 默认只体检（只读）；加 -task-apply 才重新上传并回写。
+		return pipeline.RepairImageNames(cfgPath, instance, dry || !apply)
 	case "cascade":
 		// 默认只预演（只读）；加 -task-apply 才真的撤回 + 删行。
 		if !apply {
@@ -1156,6 +1159,6 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		}
 		return pipeline.CascadeTask(cfgPath, instance)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note | cascade）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note | cascade | repair-images）", task)
 	}
 }

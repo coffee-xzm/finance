@@ -187,6 +187,7 @@ bin/serve -task purchase-no [-task-force|-task-dry]                       # 补�
 bin/serve -task reconcile [-instance <发票实例code>] [-task-dry]          # 人工改动留痕 + 校验哈希链
 bin/serve -task audit-note [-task-dry]                                    # 在链里追加"假警报声明"（见 §10）
 bin/serve -task cascade -instance <实例code> [-task-apply]                # 级联作废：默认只预演，加 -task-apply 才真删（见 §3.5）
+bin/serve -task repair-images [-instance <实例code>] [-task-apply]       # 体检/修"后缀与内容不符"的坏图（见 §12）
 bin/serve -task review-history -instance <发票实例code>|-row <record_id>  # 某行/某实例的版本历史
 bin/serve -task rebuild-review [-instance <实例code>] [-task-apply]       # ★灾难复原★ 用链头写回核对表
 bin/serve -once <实例code>                       # 单实例走一遍处理（回填/自测）
@@ -291,3 +292,26 @@ db 文件拷出去改过（app 层改不了：触发器禁止 `audit_log` 的 UP
 副作用（有意为之）：**管理员删掉一行不会让这单变"干净"** —— 那行的毛病（重复报销/对不上）
 并没有因为删行而消失，仍然需要人处理。表里的「人工审核」「已归档」退化成展示与幂等标记。
 回归测试：`internal/pipeline/reviewflow_gate_test.go`。
+
+## 12. 附件"图损坏"：飞书按文件名后缀判类型
+
+**现象（2026-10-27 用户报）**：报销整合/核对表里点开某些图是「文件已损坏」/白屏。
+
+**根因**：飞书是**按文件名后缀**决定附件类型的（实测：`.jpg`→image/jpeg、`.bin`→
+application/octet-stream、`.pdf`→application/pdf），而我们的字节常跟名字对不上：
+
+| 错法 | 数量（实测 234 个附件里） | 从哪来 |
+|---|---|---|
+| 名字 `.pdf`、内容是 PNG | 60 | 发票 OCR 要图片 → PDF 转 300dpi PNG，文件名沿用了原 `.pdf` |
+| 无后缀/`.bin`、内容是 JPEG | 22 | 付款截图转存时名字叫「付款截图-<code>-1」 |
+| 名字 `.png`、内容是 JPEG | 4 | 混进来的 |
+
+**修法**：
+1. **上传侧**（`internal/feishu/media.go`）：`UploadMedia` / `UploadApprovalFile` 上传前按
+   字节头（PNG/JPEG/WebP/GIF/PDF）**纠正后缀并设对 part 的 Content-Type**；名字只在后缀
+   不对时才改（保留原词干，如「48.9-视觉组.pdf」→「48.9-视觉组.png」），认不出类型就原样上传。
+2. **补历史**：`bin/serve -task repair-images [-instance <code>] [-task-apply]`
+   —— 默认只体检并打印"哪张、错成什么、会改成什么"；加 `-task-apply` 才重新上传 + 回写单元格
+   （字节不动，只换名字/类型），并写链（`service_write`）。见 `pipeline.RepairImageNames`。
+
+⚠️ 体检口径是「字节能完整解码 + 名字/类型与内容一致」；**内容本身**（截断、错页）本轮没发现。

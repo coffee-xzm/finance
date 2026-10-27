@@ -1109,6 +1109,9 @@ func (c *Client) UploadMedia(ctx context.Context, appToken, parentType, fileName
 	if parentType == "" {
 		parentType = "bitable_image"
 	}
+	// ★ 2026-10-27：飞书按**文件名后缀**判附件类型 → 后缀必须跟字节内容一致，
+	//   否则表里点开就是"文件已损坏"（发票把 PNG 叫成 .pdf、付款截图叫成 .bin）。
+	fileName, mimeType := NormalizeMediaName(fileName, data)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	for k, v := range map[string]string{
@@ -1121,7 +1124,7 @@ func (c *Client) UploadMedia(ctx context.Context, appToken, parentType, fileName
 			return "", err
 		}
 	}
-	fw, err := mw.CreateFormFile("file", fileName)
+	fw, err := createFormFile(mw, "file", fileName, mimeType)
 	if err != nil {
 		return "", err
 	}
@@ -1193,6 +1196,9 @@ func (c *Client) UploadApprovalFile(ctx context.Context, fileName, kind string, 
 	if kind == "" {
 		kind = "attachment"
 	}
+	// ★ 同样要按真实内容纠正后缀：代建发票单的「付款记录」就是从这里上传的，
+	//   以前叫「付款截图-<code>-1」（无后缀）→ 飞书存成 .bin/octet-stream，预览白屏。
+	fileName, mimeType := NormalizeMediaName(fileName, data)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if err := mw.WriteField("name", fileName); err != nil {
@@ -1201,7 +1207,7 @@ func (c *Client) UploadApprovalFile(ctx context.Context, fileName, kind string, 
 	if err := mw.WriteField("type", kind); err != nil {
 		return "", err
 	}
-	fw, err := mw.CreateFormFile("content", fileName)
+	fw, err := createFormFile(mw, "content", fileName, mimeType)
 	if err != nil {
 		return "", err
 	}
