@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -100,24 +101,24 @@ func normalizeValue(v any) (any, bool) {
 			}
 		}
 		if isAttach {
-			type att struct {
-				Token string `json:"file_token"`
-				Name  string `json:"name"`
-			}
-			atts := make([]att, 0, len(t))
+			// ★ 2026-10-27：附件**只比 file_token**，name 不进比较。
+			//   飞书会自己把空名字补上（实测：写 {file_token} 之后读回来 name 变成
+			//   "Screenshot_2026-10-26-....jpg"），名字一变就误报"人工改动"。
+			//   附件身份本来就是 token（换图 = 换 token），名字现在也会被上传侧自动纠正
+			//   （见 internal/feishu/media.go）。
+			atts := make([]string, 0, len(t))
 			for _, e := range t {
 				m := e.(map[string]any)
 				tok, _ := m["file_token"].(string)
 				if tok == "" {
 					continue
 				}
-				name, _ := m["name"].(string)
-				atts = append(atts, att{Token: tok, Name: name})
+				atts = append(atts, tok)
 			}
 			if len(atts) == 0 {
 				return nil, true
 			}
-			sort.Slice(atts, func(i, j int) bool { return atts[i].Token < atts[j].Token })
+			sort.Strings(atts) // 按 token 排序：同一组附件换个顺序不算改动
 			return atts, false
 		}
 		// 富文本 / 人员 / 链接等：逐项规范化，丢掉全空项
@@ -139,6 +140,10 @@ func normalizeValue(v any) (any, bool) {
 		for k, e := range t {
 			if k == "url" || k == "tmp_url" {
 				continue // 签名直链：每次读都变，且会过期
+			}
+			if k == "avatar_url" {
+				// ★ 2026-10-27：人员头像的 CDN 分片会变（s1-→s3-），纯噪声。
+				continue
 			}
 			nv, empty := normalizeValue(e)
 			if empty {
@@ -547,18 +552,20 @@ func RunReviewReconcile(cfgPath, instance string, dryRun bool) error {
 const FalsePositiveCutoff = "2026-10-16T19:42:00+08:00"
 
 // AnnotateFalseHumanEdits 是 `serve -task audit-note`：
-// 把"规范化 bug 造成的假 human_edit"在链里**追加一条说明**（声明，不改写历史）。
+// 把"表示漂移造成的假 human_edit"在链里**追加一条说明**（声明，不改写历史）。
 //
 // 用追加而不是删除，是因为链的规矩是 append-only：删中间一条会让后面所有行的
 // prev_hash 失效，只能重算——那等于改写历史。这里只写一句"这些是误判"，
 // 历史照样可复现，读报告的人也不会被误导。
 //
-// 判据（两条都满足才算误判，避免把真改动也"赦免"）：
-//  1. 记录时间早于 FalsePositiveCutoff；
-//  2. 每处改动里 Old/New 至少有一边带 JSON 信封（含 "text" 或 "link"）——
-//     真的人工改动是"旧值 → 新值"，不会带这种信封。
+// 判据 = 每一处改动都是"**表示漂移**"（不是人改的），三种已知形态：
 //
-// 幂等：链里已经有覆盖同样 id 集合的说明 → 直接跳过。
+//	① 附件：file_token 没变，只是 name 被飞书补上/换了 → 只比 token；
+//	② 人员：只有头像的 CDN 分片变了（s1- / s2- / s3-）；
+//	③ 链接/文本：同一个值的多种写法（"x" / [{"text":"x"}] / {"link":…,"text":"x"}）。
+//
+// 只要有一条改动不是漂移（例如「核对结果 存疑 → 一致」），这条记录就**不**声明。
+// 幂等：已经声明过的链记录（按 audit_log id）会跳过，重复跑只会补新的那些。
 func AnnotateFalseHumanEdits(cfgPath string, dryRun bool) error {
 	cfg, err := loadCfgOrFind(cfgPath)
 	if err != nil {
@@ -569,64 +576,88 @@ func AnnotateFalseHumanEdits(cfgPath string, dryRun bool) error {
 		return fmt.Errorf("打开本地库失败: %w", err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	cutoff, err := time.Parse(time.RFC3339, FalsePositiveCutoff)
-	if err != nil {
-		return fmt.Errorf("cutoff 解析失败: %w", err)
-	}
-	ents, err := db.ChainEntriesByAction(ctx, store.ChainReviewHuman, 500)
-	if err != nil {
-		return fmt.Errorf("读链失败: %w", err)
-	}
-	var ids []string
-	var skipped []string
-	for _, e := range ents {
-		at, perr := time.Parse(time.RFC3339, e.At)
-		if perr != nil || !at.Before(cutoff) {
-			continue
-		}
-		d := store.ParseReviewChainDetail(e.Detail)
-		if len(d.Changed) == 0 || !envelopeChanges(d.Changed) {
-			skipped = append(skipped, e.EntityID+"（"+e.At+"，看着不像表示形态误判）")
-			continue
-		}
-		ids = append(ids, e.EntityID)
-	}
-	if len(ids) == 0 {
-		fmt.Println("没有需要声明的记录（链里没有 cutoff 之前的表示形态误判）。")
-		return nil
-	}
-	sort.Strings(ids)
-
-	// 幂等：已有说明覆盖了同一批 id → 不再追加
-	if notes, nerr := db.ChainEntriesByAction(ctx, store.ChainAuditNote, 20); nerr == nil {
+	// 已经声明过的：链 id 与 record id 都记一下。
+	coveredChain := map[int64]bool{}
+	coveredRecord := map[string]bool{}
+	if notes, nerr := db.ChainEntriesByAction(ctx, store.ChainAuditNote, 50); nerr == nil {
 		for _, n := range notes {
-			if sameStringSet(falsePositiveIDs(n.Detail), ids) {
-				fmt.Printf("链里已经有覆盖这 %d 条的说明（%s），跳过。\n", len(ids), n.At)
-				return nil
+			var m struct {
+				ChainIDs []int64  `json:"chain_ids"`
+				Records  []string `json:"false_positive_ids"`
+			}
+			if json.Unmarshal([]byte(n.Detail), &m) == nil {
+				for _, id := range m.ChainIDs {
+					coveredChain[id] = true
+				}
+				for _, r := range m.Records {
+					coveredRecord[r] = true
+				}
 			}
 		}
 	}
 
-	note := fmt.Sprintf("对账假警报声明：以下 %d 条 human_edit 是**表示形态误判**（同一个值的 "+
-		"\"x\" / [{\"text\":\"x\"}] / {\"link\":…,\"text\":\"x\"} 三种写法被判成了改动），"+
-		"不是人改的；规则已在 %s 修好（折平 + 老快照重规范化）。这些记录**保留不改写**（链 append-only），"+
-		"仅在此声明。id=%s", len(ids), FalsePositiveCutoff, strings.Join(ids, ","))
+	ents, err := db.ChainEntriesByAction(ctx, store.ChainReviewHuman, 2000)
+	if err != nil {
+		return fmt.Errorf("读链失败: %w", err)
+	}
+	var ids []int64
+	var records []string
+	seen := map[string]bool{}
+	var skipped []string
+	for _, e := range ents {
+		if coveredChain[e.ID] {
+			continue
+		}
+		d := store.ParseReviewChainDetail(e.Detail)
+		why := driftReason(d.Changed)
+		if why == "" {
+			skipped = append(skipped, fmt.Sprintf("#%d %s（%s）", e.ID, e.EntityID, e.At))
+			continue
+		}
+		ids = append(ids, e.ID)
+		if !seen[e.EntityID] {
+			seen[e.EntityID] = true
+			records = append(records, e.EntityID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	sort.Strings(records)
+	for r := range coveredRecord {
+		if !seen[r] {
+			records = append(records, r) // 老说明覆盖过的 record 也带上，保持"全量"
+		}
+	}
+	sort.Strings(records)
+
+	if len(ids) == 0 {
+		fmt.Println("没有需要声明的记录（链里没有未声明的表示漂移）。")
+		for _, s := range skipped {
+			fmt.Printf("  · 看着像真改动，不声明：%s\n", s)
+		}
+		return nil
+	}
+
+	note := fmt.Sprintf("对账假警报声明：新增 %d 条 human_edit 是**表示漂移**，不是人改的 —— "+
+		"① 附件的 file_token 没变、只是 name 被飞书补上/换了；② 人员只有头像 CDN 分片变（s1-/s3-）；"+
+		"③ 链接/文本同一个值的多种写法。规范化已修（附件只比 token、头像不参与比较），此后不会再报。"+
+		"这些记录**保留不改写**（链 append-only），仅在此声明。chain_id=%d…", len(ids), ids[0])
 	detail, err := json.Marshal(map[string]any{
 		"note":               note,
-		"reason":             "representation_change_false_positive",
-		"false_positive_ids": ids,
-		"cutoff":             FalsePositiveCutoff,
+		"reason":             "representation_drift",
+		"chain_ids":          ids,
+		"false_positive_ids": records,
+		"count":              len(ids),
 	})
 	if err != nil {
 		return err
 	}
 	for _, s := range skipped {
-		fmt.Printf("  · 未列入（另有 %s\n", s)
+		fmt.Printf("  · 看着像真改动，不声明：%s\n", s)
 	}
-	fmt.Printf("将追加说明：%d 条假警报\n%s\n", len(ids), note)
+	fmt.Printf("将追加说明：%d 条假警报（涉及 %d 行记录）\n%s\n", len(ids), len(seen), note)
 	if dryRun {
 		fmt.Println("（dry-run：没写链）")
 		return nil
@@ -639,15 +670,85 @@ func AnnotateFalseHumanEdits(cfgPath string, dryRun bool) error {
 	return nil
 }
 
-// envelopeChanges 判断这批改动是不是"表示形态"的（Old/New 带 JSON 信封）。
-func envelopeChanges(changes []store.ReviewFieldChange) bool {
+// driftReason 判断这批改动是不是"表示漂移"，是则返回理由，否则返回空串。
+//
+// 必须**每一处**都是漂移才认 —— 只要夹了一条正常的"旧值 → 新值"，就交给人看。
+func driftReason(changes []store.ReviewFieldChange) string {
+	if len(changes) == 0 {
+		return ""
+	}
 	for _, c := range changes {
-		if !strings.Contains(c.Old, `"text"`) && !strings.Contains(c.Old, `"link"`) &&
-			!strings.Contains(c.New, `"text"`) && !strings.Contains(c.New, `"link"`) {
+		if driftReasonOf(c) == "" {
+			return ""
+		}
+	}
+	return "表示漂移"
+}
+
+var (
+	reFileToken = regexp.MustCompile(`"file_token":"([^"]+)"`)
+	reAvatarCDN = regexp.MustCompile(`//s[0-9]+-`)
+	reJSONText  = regexp.MustCompile(`"text":"([^"]*)"`)
+	reJSONLink  = regexp.MustCompile(`"link":"([^"]*)"`)
+)
+
+// driftReasonOf 判断单个字段的改动是不是漂移。
+func driftReasonOf(c store.ReviewFieldChange) string {
+	old, new := c.Old, c.New
+	// ① 附件：token 集合（截断后可能少几个）互为子集 → 只变了名字/顺序
+	to := reFileToken.FindAllStringSubmatch(old, -1)
+	tn := reFileToken.FindAllStringSubmatch(new, -1)
+	if len(to) > 0 && len(tn) > 0 {
+		so, sn := tokenSet(to), tokenSet(tn)
+		if subset(so, sn) || subset(sn, so) {
+			return "附件名字/顺序变（token 不变）"
+		}
+	}
+	// ② 人员：只有头像 CDN 分片变了
+	if strings.Contains(old, "avatar_url") || strings.Contains(new, "avatar_url") {
+		if reAvatarCDN.ReplaceAllString(old, "//sN-") == reAvatarCDN.ReplaceAllString(new, "//sN-") {
+			return "只有头像 CDN 分片变"
+		}
+	}
+	// ③ 链接/文本：同一个值的不同写法（折成文本后相同）
+	if a, b := foldDetailText(old), foldDetailText(new); a != "" && a == b {
+		return "同一个值的不同写法"
+	}
+	return ""
+}
+
+func tokenSet(ms [][]string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range ms {
+		if len(m) > 1 {
+			out[m[1]] = true
+		}
+	}
+	return out
+}
+
+func subset(a, b map[string]bool) bool {
+	for k := range a {
+		if !b[k] {
 			return false
 		}
 	}
 	return true
+}
+
+// foldDetailText 从 detail 里的 Old/New 字符串中折出"文本"（链接/富文本两种写法都认）。
+func foldDetailText(s string) string {
+	if m := reJSONText.FindAllStringSubmatch(s, -1); len(m) > 0 {
+		var b strings.Builder
+		for _, x := range m {
+			b.WriteString(x[1])
+		}
+		return b.String()
+	}
+	if m := reJSONLink.FindAllStringSubmatch(s, -1); len(m) > 0 {
+		return m[0][1]
+	}
+	return ""
 }
 
 // falsePositiveIDs 从说明记录里取出它声明的那批 id。

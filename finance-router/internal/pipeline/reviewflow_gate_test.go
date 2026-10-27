@@ -73,28 +73,58 @@ func TestBoolCell(t *testing.T) {
 	}
 }
 
-// 声明假警报的两条判据：时间在 cutoff 之前 + 改动是"表示形态"的。
-func TestEnvelopeChangesAndSetCompare(t *testing.T) {
-	// 表示形态误判：Old/New 里带 JSON 信封
+// 声明假警报的判据：每一处改动都必须是"表示漂移"（附件改名 / 头像分片 / 同一值多种写法）。
+func TestDriftReason(t *testing.T) {
+	// ① 附件：token 没变，只有 name 被飞书补上
+	att := []store.ReviewFieldChange{{
+		Field: "付款记录",
+		Old:   `[{"file_token":"HoXrbVXQ6o57PAxO0mWcrshfnIe","name":""}]`,
+		New:   `[{"file_token":"HoXrbVXQ6o57PAxO0mWcrshfnIe","name":"Screenshot_2026-10-26-08-15-20-533.jpg"}]`,
+	}}
+	if driftReason(att) == "" {
+		t.Error("附件只变名字应判为漂移")
+	}
+	// ② 人员：只有头像 CDN 分片变
+	avatar := []store.ReviewFieldChange{{
+		Field: "发起人",
+		Old:   `[{"avatar_url":"https://s1-imfile.feishucdn.com/x~","id":"ou_a","name":"王博纬"}]`,
+		New:   `[{"avatar_url":"https://s3-imfile.feishucdn.com/x~","id":"ou_a","name":"王博纬"}]`,
+	}}
+	if driftReason(avatar) == "" {
+		t.Error("只有头像分片变应判为漂移")
+	}
+	// ③ 链接/文本：同一个值的不同写法
 	flip := []store.ReviewFieldChange{{
 		Field: "关联采购审批号",
 		Old:   `[{"text":"202610130011","type":"text"}]`,
 		New:   `{"link":"http://202610130011","text":"202610130011","type":"url"}`,
 	}}
-	if !envelopeChanges(flip) {
-		t.Error("带 text/link 信封的改动应判为表示形态误判")
+	if driftReason(flip) == "" {
+		t.Error("同一值的不同写法应判为漂移")
 	}
-	// 真的人工改动：旧值 → 新值，没有信封
+	// ④ 真的人工改动：不漂
 	real := []store.ReviewFieldChange{{Field: "核对结果", Old: "存疑", New: "一致"}}
-	if envelopeChanges(real) {
-		t.Error("普通的旧值→新值不该被判成表示形态误判")
+	if driftReason(real) != "" {
+		t.Error("普通的旧值→新值不该被判成漂移")
 	}
-	// 混合：只要有一处没信封就不算
-	mixed := append(append([]store.ReviewFieldChange{}, flip...), real...)
-	if envelopeChanges(mixed) {
-		t.Error("含普通改动的批次不该整批判为误判")
+	// ⑤ 混了一条真改动 → 整条都不算漂移
+	mixed := append(append([]store.ReviewFieldChange{}, att...), real...)
+	if driftReason(mixed) != "" {
+		t.Error("含普通改动的批次不该整批判为漂移")
 	}
+	// ⑥ 附件被真的换掉（token 完全不同）→ 不算漂移
+	replaced := []store.ReviewFieldChange{{
+		Field: "发票",
+		Old:   `[{"file_token":"AAA","name":"a.png"}]`,
+		New:   `[{"file_token":"BBB","name":"b.png"}]`,
+	}}
+	if driftReason(replaced) != "" {
+		t.Error("换了附件（token 变了）不该判为漂移")
+	}
+}
 
+// 声明幂等用的集合比较
+func TestSameStringSet(t *testing.T) {
 	if !sameStringSet([]string{"b", "a"}, []string{"a", "b"}) {
 		t.Error("同一集合（顺序不同）应相等")
 	}
