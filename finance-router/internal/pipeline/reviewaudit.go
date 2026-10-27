@@ -135,6 +135,23 @@ func normalizeValue(v any) (any, bool) {
 		}
 		return items, false
 	case map[string]any:
+		// ★ 2026-10-27：人员对象只认 id。
+		//   我们写进去的是 [{"id":"ou_…"}]，飞书读回来会补成
+		//   {"avatar_url":…,"id":…,"name":"王博纬","en_name":"王博纬"} ——
+		//   不归一就会一直误报"人工改动"（而且头像 CDN 分片还会变）。
+		//   身份就是 id：换人 = 换 id，这是唯一要盯的东西。
+		if _, hasID := t["id"]; hasID {
+			_, hasName := t["name"]
+			_, hasEn := t["en_name"]
+			_, hasAvatar := t["avatar_url"]
+			if hasName || hasEn || hasAvatar {
+				id, _ := t["id"].(string)
+				if strings.TrimSpace(id) == "" {
+					return nil, true
+				}
+				return map[string]any{"id": id}, false
+			}
+		}
 		// 链接字段：{link,text} —— link 是稳定的，留着；纯空对象算空
 		sub := map[string]any{}
 		for k, e := range t {
@@ -691,6 +708,7 @@ var (
 	// 头像整串都可能变（CDN 分片 s1-/s2-/s3- 会变，用户换头像时文件版本也会变）；
 	// detail 里被 clip 到 120 字后，人员字段通常只剩头像这一截可见 → 整串抹掉再比。
 	reAvatarURL = regexp.MustCompile(`"avatar_url":"[^"]*"?`)
+	reOpenID    = regexp.MustCompile(`ou_[a-z0-9]+`)
 	// 注意：detail 里的 Old/New 会被 clip 到 120 字，可能**截断在字符串中间**
 	// （例如 `"text":"26332000004669` 没有收尾的引号），所以这里的引号必须是可选的。
 	reJSONText = regexp.MustCompile(`"text":"([^"]*)`)
@@ -709,7 +727,12 @@ func driftReasonOf(c store.ReviewFieldChange) string {
 			return "附件名字/顺序变（token 不变）"
 		}
 	}
-	// ② 人员：只有头像 CDN 分片变了
+	// ② 人员：id 集合没变，只是展示字段（头像/姓名）变了
+	io := reOpenID.FindAllString(old, -1)
+	in := reOpenID.FindAllString(new, -1)
+	if len(io) > 0 && len(in) > 0 && sameStrs(io, in) {
+		return "人员 id 没变，只有头像/姓名等展示字段变"
+	}
 	if strings.Contains(old, "avatar_url") || strings.Contains(new, "avatar_url") {
 		if reAvatarURL.ReplaceAllString(old, `"avatar_url":""`) ==
 			reAvatarURL.ReplaceAllString(new, `"avatar_url":""`) {
@@ -721,6 +744,23 @@ func driftReasonOf(c store.ReviewFieldChange) string {
 		return "同一个值的不同写法"
 	}
 	return ""
+}
+
+// sameStrs 比较两个字符串切片是否是同一个多重集合（顺序无关）。
+func sameStrs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x := append([]string{}, a...)
+	y := append([]string{}, b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func tokenSet(ms [][]string) map[string]bool {

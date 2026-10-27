@@ -156,3 +156,25 @@ func TestNoteServiceWriteKeepsBaselineFull(t *testing.T) {
 	}
 	_ = obs
 }
+
+// 人员对象只认 id：飞书会把 [{"id"}] 补成带 avatar_url/name/en_name 的对象，
+// 不归一就一直误报"人工改动"（2026-10-27 实测 3 行）。
+func TestNormalizePersonIDOnly(t *testing.T) {
+	written := NormalizeReviewFields(map[string]json.RawMessage{
+		"发起人": json.RawMessage(`[{"id":"ou_d3038ffe8fc214c1a211217e72e55cfd"}]`),
+	})
+	readBack := NormalizeReviewFields(map[string]json.RawMessage{
+		"发起人": json.RawMessage(`[{"avatar_url":"https://s3-imfile.feishucdn.com/x","id":"ou_d3038ffe8fc214c1a211217e72e55cfd","name":"王博纬","en_name":"王博纬"}]`),
+	})
+	if CanonicalJSON(written) != CanonicalJSON(readBack) {
+		t.Errorf("同一个人员写进去/读回来应等价：\n  %s\n  %s",
+			CanonicalJSON(written), CanonicalJSON(readBack))
+	}
+	// 换成另一个人（不同 id）必须还能分辨出来
+	other := NormalizeReviewFields(map[string]json.RawMessage{
+		"发起人": json.RawMessage(`[{"id":"ou_0000000000000000000000000000000000"}]`),
+	})
+	if CanonicalJSON(written) == CanonicalJSON(other) {
+		t.Error("换了人（id 变了）必须能分辨")
+	}
+}
