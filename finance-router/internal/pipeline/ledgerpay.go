@@ -115,9 +115,16 @@ func findLedgerPay(ctx context.Context, cfg *config.Config, c *feishu.Client,
 		byID[r.RecordID] = row
 	}
 
-	// ① 本地库的采购链路：这张发票单是哪个采购开出来的 → 它的流水行
+	// ① 本地库的采购链路：这张发票单是哪个采购开出来的 → 它的流水行。
+	//    明细口径的发票单只取它自己那个明细的流水行，不把整笔采购的付款截图都挂上去。
 	if db != nil {
-		if p, ok, _ := db.PurchaseByInvoice(ctx, q.InstanceCode); ok && p != nil {
+		if it, ok, _ := db.InvoiceItemByInvoice(ctx, q.InstanceCode); ok && it != nil {
+			if row, ok := byID[it.LedgerRecordID]; ok && it.LedgerRecordID != "" {
+				if out := payFromLedgerRow(ctx, cfg, c, row, "本地库明细链路"); len(out) > 0 {
+					return out
+				}
+			}
+		} else if p, ok, _ := db.PurchaseByInvoice(ctx, q.InstanceCode); ok && p != nil {
 			var out []ledgerPaySource
 			for _, id := range p.LedgerRecordIDs {
 				if row, ok := byID[id]; ok {

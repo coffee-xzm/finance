@@ -139,6 +139,12 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	if err != nil {
 		return err
 	}
+	// 新口径（一明细一发票单）：每个明细都已经有待提交的发票单 → 整单已处理过，跳过。
+	if !opts.Force && usePerItemInvoice(ctx, cfg, db, info.InstanceCode) &&
+		itemInvoicesAllAwaiting(ctx, db, info.InstanceCode, len(info.Items)) {
+		fmt.Printf("  = 采购 %s 的每个明细都已有待提交的发票单，跳过\n", short(opts.Instance))
+		return nil
+	}
 	status := strings.ToUpper(strings.TrimSpace(detail.Status))
 	if status != "APPROVED" {
 		return fmt.Errorf("采购实例 %s 状态是 %s（只处理 APPROVED）", short(opts.Instance), detail.Status)
@@ -459,11 +465,19 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 		//   关联被清掉之后有人重跑这张采购），这里顺手把发票单开出来。
 		//   判据在 maybeCreateInvoiceForPurchase 里（全部登记 applied），
 		//   刚建完登记单时它只会打印「还有 N/N 行流水没登记 → 暂不开票」，是幂等的。
-		if err := maybeCreateInvoiceForPurchase(ctx, cfg, client, db, info.InstanceCode); err != nil {
+		if err := maybeCreateInvoices(ctx, cfg, client, db, info.InstanceCode); err != nil {
 			fmt.Printf("  ⚠ 检查「是否该开票」失败（不影响采购链路）: %v\n", err)
 		}
 	default:
-		if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); ok && inv.Code != "" {
+		if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); ok && inv.Code != "" &&
+			usePerItemInvoice(ctx, cfg, db, info.InstanceCode) {
+			// 新口径：没有登记单，每个明细直接各开一张（无转账截图）。
+			if opts.DryRun {
+				fmt.Printf("  [dry-run] 将为 %d 条明细各代建发票单（提交人=%s）\n", len(info.Items), info.ApplicantID)
+			} else if err := createItemInvoicesNoRegister(ctx, cfg, client, db, deptByName, info, ledgerIDs); err != nil {
+				return fmt.Errorf("代建明细发票单失败（流水已写 %d 行）: %w", len(ledgerIDs), err)
+			}
+		} else if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); ok && inv.Code != "" {
 			prevInv := ""
 			if prev, ok, _ := db.GetPurchase(ctx, info.InstanceCode); ok {
 				prevInv = prev.InvoiceInstanceCode
@@ -1136,6 +1150,15 @@ func ledgerNote(info *purchaseInfo, it purchaseItem) string {
 func createInvoiceDraft(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, deptByName map[string]string, invoiceCode string, info *purchaseInfo,
 	payTokens []string) (string, error) {
+	// 老口径：一采购一张，幂等键就是采购实例号。
+	return createInvoiceDraftWithKey(ctx, cfg, client, db, deptByName, invoiceCode, info, payTokens, info.InstanceCode)
+}
+
+// createInvoiceDraftWithKey 代建一张发票单并退回发起人。idemKey 是飞书 UUID（幂等键，
+// 同一键只能建一次，冲突返回 60012）：老口径用采购实例号，一明细一张用「采购实例号-I<序号>」。
+func createInvoiceDraftWithKey(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	db *store.DB, deptByName map[string]string, invoiceCode string, info *purchaseInfo,
+	payTokens []string, idemKey string) (string, error) {
 
 	form, notes := buildInvoiceForm(cfg, info, deptByName, payTokens)
 	for _, n := range notes {
@@ -1146,7 +1169,7 @@ func createInvoiceDraft(ctx context.Context, cfg *config.Config, client *feishu.
 		ApprovalCode:  invoiceCode,
 		UserID:        info.ApplicantID,
 		Form:          form,
-		UUID:          info.InstanceCode, // ★ 幂等：同一采购只建一次（冲突 60012）
+		UUID:          idemKey, // ★ 幂等：同一键只建一次（冲突 60012）
 		AllowResubmit: true,
 		// 「再次提交」会另开一张新单 → 代建单默认关掉（见 config.PurchaseToInvoice）
 		AllowSubmitAgain: cfg.AllowSubmitAgain(),

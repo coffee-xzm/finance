@@ -39,8 +39,20 @@ type invoiceProgressPlan struct {
 func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	db *store.DB, invoiceCode string) (*invoiceProgressPlan, error) {
 
-	// ① purchase_sync 直连
+	// ① 本地留痕直连。明细口径的发票单只对应它那一个明细的流水行，
+	//    不能回落到整笔采购（否则一张票通过会把别的明细也标成已通过）。
 	if db != nil {
+		if it, ok, err := db.InvoiceItemByInvoice(ctx, invoiceCode); err == nil && ok {
+			if it.LedgerRecordID == "" {
+				return &invoiceProgressPlan{
+					Source: fmt.Sprintf("invoice_item（采购 %s 明细 %d 无流水行）", short(it.PurchaseInstanceCode), it.ItemIndex),
+				}, nil
+			}
+			return &invoiceProgressPlan{
+				Rows:   []string{it.LedgerRecordID},
+				Source: fmt.Sprintf("invoice_item（采购 %s 明细 %d）", short(it.PurchaseInstanceCode), it.ItemIndex),
+			}, nil
+		}
 		if p, ok, err := db.PurchaseByInvoice(ctx, invoiceCode); err == nil && ok && len(p.LedgerRecordIDs) > 0 {
 			return &invoiceProgressPlan{
 				Rows:   p.LedgerRecordIDs,

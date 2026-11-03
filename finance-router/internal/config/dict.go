@@ -1,5 +1,10 @@
 package config
 
+import (
+	"strings"
+	"time"
+)
+
 // 本文件是"静态配置字典"：把原先散落在 Go 常量里的表头、选项、审批 code、
 // 控件 id、业务规则集中到 config.yml 控制。
 //
@@ -129,6 +134,26 @@ type PurchaseToInvoice struct {
 	// 代建单 202609300005 没被补，提交人用「再次提交」开了 202610070001）。
 	// 设成 true 可以恢复（例如将来确实需要"一笔采购分次开票"时）。
 	AllowSubmitAgain bool `yaml:"allow_submit_again"`
+
+	// PerItemSince 是"一明细一发票单"口径的生效时间（RFC3339，如 2026-11-03T18:00:00+08:00）。
+	//
+	// 只有 purchase_sync.created_at 不早于它的采购，才按"每个明细的流水登记完成后单独开一张
+	// 发票单"处理（见 migrations/0016）；更早的采购仍按旧口径「全部登记完成后开一张」。
+	// 空串 = 整个口径关闭，全部按旧口径。
+	PerItemSince string `yaml:"per_item_since"`
+}
+
+// PerItemInvoiceSince 返回"一明细一发票单"的生效时间点。未配置或格式不对返回 (zero,false)。
+func (c *Config) PerItemInvoiceSince() (time.Time, bool) {
+	s := strings.TrimSpace(c.Dict.PurchaseToInvoice.PerItemSince)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 func boolPtr(b bool) *bool { return &b }

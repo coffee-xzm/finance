@@ -615,9 +615,9 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 		fmt.Printf("  ⚠ 本地留痕失败（不影响流水）: %v\n", err)
 	}
 
-	// 该采购的全部明细都登记完了 → 才开票
+	// 新采购：本明细登记完成就为它单独开票；老采购：该采购的全部明细都登记完了才开一张
 	if purchaseCode != "" {
-		if err := maybeCreateInvoiceForPurchase(ctx, cfg, client, db, purchaseCode); err != nil {
+		if err := maybeCreateInvoices(ctx, cfg, client, db, purchaseCode); err != nil {
 			return err
 		}
 	}

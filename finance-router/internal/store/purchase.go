@@ -151,6 +151,10 @@ func (d *DB) PurchaseByLedgerRecord(ctx context.Context, recordID string) (*Purc
 }
 
 // PurchaseByInvoice 反查：某个发票收集实例是由哪条采购代建的（发票收齐后要回写流水进度）。
+//
+// 先查老口径（purchase_sync.invoice_instance_code，一采购一张）；查不到再查明细口径
+// （invoice_item，一明细一张）。两种都返回整条采购的留痕。只想知道"这一张发票对应哪个明细"
+// 的调用方应当用 InvoiceItemByInvoice，否则会把整笔采购的流水行都算到这一张发票上。
 func (d *DB) PurchaseByInvoice(ctx context.Context, invoiceInstanceCode string) (*PurchaseSync, bool, error) {
 	if invoiceInstanceCode == "" {
 		return nil, false, nil
@@ -166,7 +170,11 @@ func (d *DB) PurchaseByInvoice(ctx context.Context, invoiceInstanceCode string) 
 			&p.ProjectGroup, &p.MirrorRecordID, &ledger, &request, &flowReg, &p.InvoiceInstanceCode,
 			&p.DraftState, &p.LastError, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		item, ok, ierr := d.InvoiceItemByInvoice(ctx, invoiceInstanceCode)
+		if ierr != nil || !ok {
+			return nil, false, ierr
+		}
+		return d.GetPurchase(ctx, item.PurchaseInstanceCode)
 	}
 	if err != nil {
 		return nil, false, err
@@ -202,5 +210,10 @@ func (d *DB) ClearInvoiceLink(ctx context.Context, invoiceInstanceCode string) (
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return n, err
+	}
+	m, err := d.ClearInvoiceItemLink(ctx, invoiceInstanceCode)
+	return n + m, err
 }

@@ -44,11 +44,13 @@ type CascadeMember struct {
 }
 
 // CascadePlan 是一条链路的成员清单（Origin 是触发作废的那个）。
+//
+// Invoices 是这笔采购名下**所有**发票单：老口径一采购一张，新口径一明细一张，可能有多张。
 type CascadePlan struct {
 	Origin      string // 触发作废的实例 code
 	OriginRole  string
 	Purchase    string
-	Invoice     string
+	Invoices    []string
 	Registers   []string
 	PurchaseRow *store.PurchaseSync // 原始留痕（删行前要用它的 record_id 清单）
 }
@@ -65,8 +67,11 @@ func (p CascadePlan) Members() []CascadeMember {
 		}
 		out = append(out, CascadeMember{Code: r, Role: config.RoleLedgerRegister, Label: "流水登记"})
 	}
-	if p.Invoice != "" && p.Invoice != p.Origin {
-		out = append(out, CascadeMember{Code: p.Invoice, Role: config.RoleInvoiceCollect, Label: "发票收集"})
+	for _, inv := range p.Invoices {
+		if inv == "" || inv == p.Origin {
+			continue
+		}
+		out = append(out, CascadeMember{Code: inv, Role: config.RoleInvoiceCollect, Label: "发票收集"})
 	}
 	return out
 }
@@ -74,13 +79,23 @@ func (p CascadePlan) Members() []CascadeMember {
 // planCascade 拼出链路成员（纯函数，便于单测）。
 //
 // purchase 为空 = 自建发票单/自建登记单，没有采购链路 → 只清它自己。
-func planCascade(role, origin string, p *store.PurchaseSync, regs []store.FlowRegisterSync) CascadePlan {
+//
+// invoices 是这笔采购名下的全部发票单（明细口径），可为 nil；老口径的整单发票单取自 p 本身。
+func planCascade(role, origin string, p *store.PurchaseSync, regs []store.FlowRegisterSync,
+	invoices []string) CascadePlan {
 	pl := CascadePlan{Origin: origin, OriginRole: role, PurchaseRow: p}
 	if p == nil {
 		return pl
 	}
 	pl.Purchase = p.PurchaseInstanceCode
-	pl.Invoice = p.InvoiceInstanceCode
+	invSeen := map[string]bool{}
+	for _, c := range append([]string{p.InvoiceInstanceCode}, invoices...) {
+		if c == "" || invSeen[c] {
+			continue
+		}
+		invSeen[c] = true
+		pl.Invoices = append(pl.Invoices, c)
+	}
 	seen := map[string]bool{}
 	for _, r := range regs {
 		if r.InstanceCode == "" || seen[r.InstanceCode] {
@@ -132,14 +147,16 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 		}
 	}
 	var regs []store.FlowRegisterSync
+	var invs []string
 	if p != nil && p.PurchaseInstanceCode != "" {
 		if rs, e := db.FlowRegistersOfPurchase(ctx, p.PurchaseInstanceCode); e == nil {
 			regs = rs
 		}
+		invs, _ = db.InvoiceCodesOfPurchase(ctx, p.PurchaseInstanceCode)
 	}
-	pl := planCascade(role, instanceCode, p, regs)
+	pl := planCascade(role, instanceCode, p, regs, invs)
 	fmt.Printf("  ⊖ 级联作废：%s %s（链路：采购=%s 发票=%s 流水登记=%d 张）\n",
-		roleLabel(role), short(instanceCode), dashOr(pl.Purchase), dashOr(pl.Invoice), len(pl.Registers))
+		roleLabel(role), short(instanceCode), dashOr(pl.Purchase), joinOrDash(pl.Invoices), len(pl.Registers))
 
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 
@@ -177,18 +194,20 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 	// ── ③④ 删表行 + 清本地留痕 ──
 	var errs []string
 	deleted := 0
-	invoiceCode := pl.Invoice
-	if invoiceCode == "" && role == config.RoleInvoiceCollect {
-		invoiceCode = instanceCode
+	// 要清的发票单：链路上的全部发票单（一明细一张或老口径一张）；作废的若是发票单本身，它也要清。
+	invoiceCodes := append([]string{}, pl.Invoices...)
+	if role == config.RoleInvoiceCollect && !containsCode(invoiceCodes, instanceCode) {
+		invoiceCodes = append(invoiceCodes, instanceCode)
 	}
 	// ★ 顺序有讲究：先清**发票侧**（它的 record_id 只能从 purchase_sync 反查），
 	//   发票侧清干净了再清采购侧 —— 因为 PurgePurchase 会把 purchase_sync 一起删掉，
 	//   要是先删了它、发票那边又失败，就再也找不到那张发票了（只能人工翻表）。
 	invoicePurged := true
-	if invoiceCode != "" {
+	for _, invoiceCode := range invoiceCodes {
 		if n, e := PurgeInstance(ctx, cfg, invoiceCode); e != nil {
 			errs = append(errs, fmt.Sprintf("清发票 %s 的行: %v", short(invoiceCode), e))
 			invoicePurged = false
+			continue
 		} else {
 			deleted += n
 			if n > 0 {
@@ -198,11 +217,10 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 			if e := db.DeleteInstance(ctx, invoiceCode); e != nil {
 				errs = append(errs, fmt.Sprintf("清发票 %s 本地留痕: %v", short(invoiceCode), e))
 			}
-		}
-	} else if role == config.RoleInvoiceCollect {
-		// 自建发票单（没有采购链路）→ 只清它自己的本地留痕。
-		if e := db.DeleteInstance(ctx, instanceCode); e != nil {
-			errs = append(errs, fmt.Sprintf("清本地留痕: %v", e))
+			// 发票单已删：把采购侧指向它的关联（老口径与明细口径）一并清掉。
+			if _, e := db.ClearInvoiceLink(ctx, invoiceCode); e != nil {
+				errs = append(errs, fmt.Sprintf("清发票 %s 的采购关联: %v", short(invoiceCode), e))
+			}
 		}
 	}
 	if pl.Purchase != "" {
@@ -226,7 +244,7 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 				PurchaseStatus:       "VOIDED",
 				DraftState:           "voided",
 				LastError: fmt.Sprintf("级联作废：%s %s 被撤回（%s）",
-					roleLabel(role), short(instanceCode), dashOr(invoiceCode)),
+					roleLabel(role), short(instanceCode), joinOrDash(invoiceCodes)),
 			}); e != nil {
 				errs = append(errs, fmt.Sprintf("写作废墓碑: %v", e))
 			}
@@ -254,7 +272,7 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 			"withdraw_failed":   unstuck,
 			"rows_deleted":      deleted,
 			"purchase_instance": pl.Purchase,
-			"invoice_instance":  invoiceCode,
+			"invoice_instance":  strings.Join(invoiceCodes, ","),
 			"registers":         pl.Registers,
 		})
 		if _, e := db.AppendAuditNote(ctx, "system", string(detail)); e != nil {
@@ -265,7 +283,7 @@ func CascadeVoid(ctx context.Context, cfg *config.Config, role, instanceCode str
 		if admin := cfg.Feishu.AdminUserID; admin != "" {
 			msg := fmt.Sprintf("【级联作废】%s %s 作废\n· 已撤回下游：%s\n· 已删表行：%d 行\n· 撤不回来：%s\n（采购=%s 发票=%s）",
 				roleLabel(role), instanceCode, joinOrDash(withdrawn), deleted, joinOrDash(unstuck),
-				dashOr(pl.Purchase), dashOr(invoiceCode))
+				dashOr(pl.Purchase), joinOrDash(invoiceCodes))
 			if e := client.SendTextMessage(ctx, "user_id", admin, msg); e != nil {
 				fmt.Printf("    ⚠ 通知管理员失败（不影响作废）: %v\n", e)
 			}
@@ -316,6 +334,16 @@ func joinOrDash(items []string) string {
 	return strings.Join(items, "、")
 }
 
+// containsCode 判断 code 是否已在列表里。
+func containsCode(list []string, code string) bool {
+	for _, c := range list {
+		if c == code {
+			return true
+		}
+	}
+	return false
+}
+
 // DescribeCascade 是 `serve -task cascade -instance <code>`（默认 dry-run）：
 // 把"如果现在级联作废，会撤回谁、会删哪些行"打印出来 —— **不做任何修改**。
 //
@@ -351,15 +379,17 @@ func DescribeCascade(ctx context.Context, cfg *config.Config, instanceCode strin
 		}
 	}
 	var regs []store.FlowRegisterSync
+	var invs []string
 	if p != nil && p.PurchaseInstanceCode != "" {
 		regs, _ = db.FlowRegistersOfPurchase(ctx, p.PurchaseInstanceCode)
+		invs, _ = db.InvoiceCodesOfPurchase(ctx, p.PurchaseInstanceCode)
 	}
-	pl := planCascade(role, instanceCode, p, regs)
+	pl := planCascade(role, instanceCode, p, regs, invs)
 
 	fmt.Printf("== 级联作废预演（只读）==\n")
 	fmt.Printf("触发作废：%s %s\n", roleLabel(role), instanceCode)
 	fmt.Printf("链路成员：采购=%s  发票=%s  流水登记=%s\n",
-		dashOr(pl.Purchase), dashOr(pl.Invoice), joinOrDash(pl.Registers))
+		dashOr(pl.Purchase), joinOrDash(pl.Invoices), joinOrDash(pl.Registers))
 
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 	if ms := pl.Members(); len(ms) > 0 {
@@ -392,8 +422,10 @@ func DescribeCascade(ctx context.Context, cfg *config.Config, instanceCode strin
 	} else {
 		fmt.Println("  · 采购侧：无（没有采购链路）")
 	}
-	if code := pl.Invoice; code != "" {
-		fmt.Printf("  · 报销核对 + 报销整合：实例 %s 的全部行（运行时先查再删）\n", short(code))
+	if len(pl.Invoices) > 0 {
+		for _, code := range pl.Invoices {
+			fmt.Printf("  · 报销核对 + 报销整合：实例 %s 的全部行（运行时先查再删）\n", short(code))
+		}
 	} else if role == config.RoleInvoiceCollect {
 		fmt.Printf("  · 报销核对 + 报销整合：实例 %s 的全部行（运行时先查再删）\n", short(instanceCode))
 	} else {
