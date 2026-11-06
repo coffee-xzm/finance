@@ -270,6 +270,21 @@ type Review struct {
 	// AutoPassClean: 核对结果=一致 时自动把「人工审核」设为通过。
 	// 语义：**只有出错的行才需要人** —— 没察觉到错误就不打扰人。
 	AutoPassClean *bool `yaml:"auto_pass_clean"`
+
+	// AutoRejectBad: 核对结论属于**明确该退回**的那几类（缺件 / 重复 / 购买方不符 /
+	// 一张发票单里有多张发票）时，服务直接把审批**退回到发起人**（rollback 到 START），
+	// 让他补齐材料后在同一张单里重提。
+	//
+	// ★ 2026-11-06 用户口径：除了「存疑」都直接退回；「存疑」（金额对不上、配不上组）
+	//   留给人（肖瑞帆）审批，服务什么都不做。
+	AutoRejectBad *bool `yaml:"auto_reject_bad"`
+
+	// MultiInvoiceRejectSince 是「一张发票单只允许一张发票」的生效时间（RFC3339）。
+	//
+	// 该时刻之后**发起**的实例，识别出多张发票就直接退回发起人；更早发起的实例不追溯，
+	// 仍按原来的"支付宝可多张发票"口径处理 —— 否则历史单会被新规则误退。
+	// 空串 = 这条规则关闭。
+	MultiInvoiceRejectSince string `yaml:"multi_invoice_reject_since"`
 }
 
 // AutoPass 返回是否自动通过（默认 true）。
@@ -278,6 +293,27 @@ func (r Review) AutoPass() bool {
 		return true
 	}
 	return *r.AutoPassClean
+}
+
+// AutoReject 返回是否自动退回"明确该退回"的单（默认 true）。
+func (r Review) AutoReject() bool {
+	if r.AutoRejectBad == nil {
+		return true
+	}
+	return *r.AutoRejectBad
+}
+
+// MultiInvoiceRejectFrom 返回「多张发票即退回」的生效时刻；未配置或格式不对返回 (zero,false)。
+func (r Review) MultiInvoiceRejectFrom() (time.Time, bool) {
+	s := strings.TrimSpace(r.MultiInvoiceRejectSince)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 type Matching struct {

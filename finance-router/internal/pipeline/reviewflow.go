@@ -53,7 +53,7 @@ func AutoApproveIfClean(ctx context.Context, cfg *config.Config, instanceCode st
 		fmt.Printf("  ⊘ 实例 %s 本地库没有记录，不自动同意\n", short(instanceCode))
 		return nil
 	}
-	rows := planRows(insts[0])
+	rows := planRowsWith(cfg, insts[0])
 	if len(rows) == 0 {
 		return nil
 	}
@@ -61,7 +61,14 @@ func AutoApproveIfClean(ctx context.Context, cfg *config.Config, instanceCode st
 		fmt.Printf("  ⊘ 实例 %s 本地判定有「%s」行，不自动通过审批\n", short(instanceCode), bad)
 		return nil
 	}
+	return approveInstance(ctx, cfg, instanceCode)
+}
 
+// approveInstance 扮演当前待办的审批人同意这张发票单。
+//
+// 抽出来是为了让 AutoDecide 与 AutoApproveIfClean 共用同一份"怎么同意"的代码：
+// 同意的口径只有一处，避免两条路漂移。
+func approveInstance(ctx context.Context, cfg *config.Config, instanceCode string) error {
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 	appr, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect)
 	if !ok || appr.Code == "" {
@@ -92,6 +99,176 @@ func AutoApproveIfClean(ctx context.Context, cfg *config.Config, instanceCode st
 	}
 	if n > 0 {
 		fmt.Printf("  ✓ 实例 %s 本地判定全部一致 → 已自动同意审批（%d 个任务）\n", short(instanceCode), n)
+	}
+	return nil
+}
+
+// AutoDecide 是同步完成后"这张发票单该怎么走"的唯一决策点（2026-11-06 用户口径）：
+//
+//	全部行一致          → 扮演审批人自动同意（同 AutoApproveIfClean）
+//	有"明确该退回"的行  → **退回到发起人**，让他在同一张单里补齐/重开后重提
+//	只有「存疑」行      → 什么都不做，留给审批人（肖瑞帆）判
+//
+// "明确该退回"= 缺件 / 重复 / 购买方不是我们学校 / 一张单里有多张发票（见 plannedRow.Reject）。
+// 为什么要把这两类分开：材料不全、票开错主体这类事**不需要人判断**，压着只会积压；
+// 而金额对不上、单据配不上组这类事正是要人看的，自动退回反而会把真问题丢掉。
+func AutoDecide(ctx context.Context, cfg *config.Config, instanceCode string) error {
+	return autoDecide(ctx, cfg, instanceCode, false)
+}
+
+// autoDecide 是 AutoDecide 的实现；dryRun=true 时只打印"会做什么"，不碰飞书。
+func autoDecide(ctx context.Context, cfg *config.Config, instanceCode string, dryRun bool) error {
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+
+	insts, err := db.SyncInstanceOne(ctx, instanceCode)
+	if err != nil {
+		return fmt.Errorf("读本地库失败: %w", err)
+	}
+	if len(insts) == 0 {
+		fmt.Printf("  ⊘ 实例 %s 本地库没有记录，不做自动判定\n", short(instanceCode))
+		return nil
+	}
+	rows := planRowsWith(cfg, insts[0])
+	if len(rows) == 0 {
+		return nil
+	}
+	if clean, _ := rowsAllCleanLocally(rows); clean {
+		if cfg.Dict.Triggers.AutoApproveWhenClean != nil && !*cfg.Dict.Triggers.AutoApproveWhenClean {
+			fmt.Printf("  ⊘ 实例 %s 全部一致，但自动同意已关闭\n", short(instanceCode))
+			return nil
+		}
+		if dryRun {
+			fmt.Printf("  [dry-run] 实例 %s → 会自动同意审批\n", short(instanceCode))
+			return nil
+		}
+		return approveInstance(ctx, cfg, instanceCode)
+	}
+	reasons := rejectReasons(rows)
+	if len(reasons) == 0 {
+		fmt.Printf("  · 实例 %s 只有「存疑」行 → 留给审批人处理\n", short(instanceCode))
+		return nil
+	}
+	if !cfg.Review.AutoReject() {
+		fmt.Printf("  ⊘ 实例 %s 有该退回的问题（%s），但自动退回已关闭\n",
+			short(instanceCode), strings.Join(reasons, "；"))
+		return nil
+	}
+	if dryRun {
+		fmt.Printf("  [dry-run] 实例 %s → 会退回发起人（%s）\n",
+			short(instanceCode), strings.Join(reasons, "；"))
+		return nil
+	}
+	return rollbackToApplicant(ctx, cfg, instanceCode, strings.Join(reasons, "；"))
+}
+
+// rejectReasons 汇总"该退回"的原因（去重、保序）。
+func rejectReasons(rows []plannedRow) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rows {
+		if r.Reject == "" || seen[r.Reject] {
+			continue
+		}
+		seen[r.Reject] = true
+		out = append(out, r.Reject)
+	}
+	return out
+}
+
+// rollbackToApplicant 扮演当前待办的审批人，把实例退回到 START（发起人）。
+//
+// 用"退回"而不是"拒绝"：拒绝会结束整个审批流程，这条采购/这张票就得重新发起一张新单；
+// 退回到发起人则是同一张单原地修改重提，流水行、采购链路、发票号占用都不用重建。
+// 2026-11-06 用户选的就是这个。
+func rollbackToApplicant(ctx context.Context, cfg *config.Config, instanceCode, reason string) error {
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	det, _, err := client.GetInstanceDetail(ctx, instanceCode)
+	if err != nil {
+		return fmt.Errorf("读实例详情: %w", err)
+	}
+	if !strings.EqualFold(det.Status, "PENDING") {
+		fmt.Printf("  ⊘ 实例 %s 状态 %s，无需退回\n", short(instanceCode), det.Status)
+		return nil
+	}
+	var task *feishu.TaskItem
+	for i := range det.TaskList {
+		if strings.EqualFold(det.TaskList[i].Status, "PENDING") {
+			task = &det.TaskList[i]
+			break
+		}
+	}
+	if task == nil {
+		fmt.Printf("  ⊘ 实例 %s 没有待办任务可退回（自动通过节点？需人工处理）\n", short(instanceCode))
+		return nil
+	}
+	// ★ 待办落在**发起人自己**身上 = 这张单还停在"待提交"（例如服务刚代建并退回、
+	//   本人还没交材料）。这时"退回"没有意义，重复调用飞书还会报错 —— 直接跳过。
+	if det.UserID != "" && task.UserID == det.UserID {
+		fmt.Printf("  ⊘ 实例 %s 仍在发起人待提交状态，无需退回\n", short(instanceCode))
+		return nil
+	}
+	comment := "自动退回：请修改后重新提交。原因：" + reason
+	if err := client.SpecifiedRollback(ctx, task.UserID, task.ID, []string{"START"}, comment); err != nil {
+		return fmt.Errorf("退回发起人失败: %w", err)
+	}
+	fmt.Printf("  ↩ 实例 %s 已退回发起人（%s）\n", short(instanceCode), reason)
+	if db, derr := store.Open(cfg.Paths.DB); derr == nil {
+		if _, aerr := db.AppendAuditNote(ctx, "system", fmt.Sprintf(
+			"自动退回：实例 %s 退回发起人（%s）", instanceCode, reason)); aerr != nil {
+			fmt.Printf("    ⚠ 写链说明失败（不影响退回）: %v\n", aerr)
+		}
+		db.Close()
+	}
+	return nil
+}
+
+// AutoDecidePending 回扫在途单：把本地库里仍是 PENDING 的发票实例**重新抽取**一遍
+// （购买方信息要重新读才有），再按 AutoDecide 的规则判定一次。
+//
+// 为什么要重抽：2026-11-06 之前的证据行没有购买方字段，直接判定会把它们全判成
+// "读不到购买方"。重抽之后判定才反映票面真实内容。
+func AutoDecidePending(ctx context.Context, cfg *config.Config, limit int, dryRun bool) error {
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	insts, err := db.SyncInstances(ctx, limit)
+	db.Close()
+	if err != nil {
+		return fmt.Errorf("读本地库失败: %w", err)
+	}
+	var pending []string
+	for _, inst := range insts {
+		if strings.EqualFold(inst.Sub.Status, "PENDING") {
+			pending = append(pending, inst.Sub.InstanceCode)
+		}
+	}
+	fmt.Printf("在途（PENDING）实例 %d 个%s\n", len(pending), map[bool]string{true: "（dry-run：只看不动）", false: ""}[dryRun])
+	var errs []string
+	for _, code := range pending {
+		fmt.Printf("\n== %s ==\n", code)
+		if err := Run(Options{CfgPath: cfg.Path, Instance: code, Limit: 1,
+			OutDir: "data/extract", Quiet: true}); err != nil {
+			fmt.Printf("  ⚠ 重新抽取失败: %v\n", err)
+			errs = append(errs, fmt.Sprintf("%s 重抽: %v", short(code), err))
+			continue
+		}
+		if err := RunSync(SyncOptions{CfgPath: cfg.Path, Only: code}); err != nil {
+			fmt.Printf("  ⚠ 回写核对表失败: %v\n", err)
+			errs = append(errs, fmt.Sprintf("%s 同步: %v", short(code), err))
+			continue
+		}
+		if err := autoDecide(ctx, cfg, code, dryRun); err != nil {
+			fmt.Printf("  ⚠ 判定失败: %v\n", err)
+			errs = append(errs, fmt.Sprintf("%s 判定: %v", short(code), err))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%d 个实例处理失败: %s", len(errs), strings.Join(errs, "；"))
 	}
 	return nil
 }

@@ -187,14 +187,18 @@ type Evidence struct {
 	AmountUpper       string
 	Date              string
 	Counterparty      string
-	Provider          string
-	Model             string
-	TraceID           string
-	Confidence        *float64
-	UpperCheck        string
-	TaxCheck          string
-	LocalPNG          string   // 预处理图的本地路径（归档时要重新上传）
-	LocalPNGs         []string // 全部页；多页 PDF 时 LocalPNG 只是第 1 页
+	// 购买方名称/纳税人识别号：只从票面读（精确通道或模型），用于核对发票抬头。
+	// 空串 = 票面没读到 —— 不能拿表单里的「购买人」来补，那是报销人，不是抬头。
+	BuyerName  string
+	BuyerTaxID string
+	Provider   string
+	Model      string
+	TraceID    string
+	Confidence *float64
+	UpperCheck string
+	TaxCheck   string
+	LocalPNG   string   // 预处理图的本地路径（归档时要重新上传）
+	LocalPNGs  []string // 全部页；多页 PDF 时 LocalPNG 只是第 1 页
 
 	// ── 配对键与发票号码（见 migrations/0004）──
 	InvoiceNo    string
@@ -327,13 +331,15 @@ func (d *DB) SaveInstanceWithGroups(ctx context.Context, s Submission, evs []Evi
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO evidence (instance_code, slot, kind, index_no, filename, media_type,
 				sha256, size_bytes, amount_incl_tax_cent, tax_cent, amount_excl_tax_cent,
-				amount_upper, date, counterparty, provider, model, trace_id, confidence,
+				amount_upper, date, counterparty, buyer_name, buyer_tax_id,
+				provider, model, trace_id, confidence,
 				upper_check, tax_check, local_png, created_at,
 				invoice_no, invoice_no_src, order_no, alipay_txn_id, local_pngs)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			e.InstanceCode, e.Slot, e.Kind, e.IndexNo, e.Filename, e.MediaType,
 			e.SHA256, e.SizeBytes, e.AmountInclTaxCent, e.TaxCent, e.AmountExclTaxCent,
-			e.AmountUpper, nullIfEmpty(e.Date), e.Counterparty, e.Provider, e.Model,
+			e.AmountUpper, nullIfEmpty(e.Date), e.Counterparty, e.BuyerName, e.BuyerTaxID,
+			e.Provider, e.Model,
 			e.TraceID, e.Confidence, e.UpperCheck, e.TaxCheck, e.LocalPNG, t,
 			e.InvoiceNo, e.InvoiceNoSrc, e.OrderNo, e.AlipayTxnID,
 			jsonList(e.LocalPNGs))

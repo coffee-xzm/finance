@@ -80,6 +80,11 @@ type FileMeta struct {
 	UpperChk string      `json:"upper_check,omitempty"` // 小写 vs 大写（★ 主校验）
 	TaxChk   string      `json:"tax_check,omitempty"`   // 税额自洽（辅助）
 
+	// 购买方名称/纳税人识别号：只来自**票面**（精确通道优先，其次模型）。
+	// 单独提出来是给「发票抬头必须是本单位」的校验取数；空串 = 没读到，不猜。
+	BuyerName  string `json:"buyer_name,omitempty"`
+	BuyerTaxID string `json:"buyer_tax_id,omitempty"`
+
 	// DupOwner 非空表示这张图已入库（重复报销），值是首次提交它的实例号。
 	// 此时 OCR 不会执行，OCR 字段为空。
 	DupOwner string `json:"dup_owner,omitempty"`
@@ -637,6 +642,8 @@ func downloadOne(ctx context.Context, url, slot, kind string, idx int, dir strin
 		//   必须在删掉 PDF **之前**读 —— 默认 keepPDF=false，删了就没了。
 		if f, ferr := exact.FromPDF(pdfPath); ferr == nil && f != nil && f.InvoiceNo != "" {
 			fm.Exact = f
+			// 购买方一并从票面原文取：此时模型还没跑，精确通道有就先用上。
+			fillBuyer(&fm)
 		}
 		if !keepPDF {
 			os.Remove(pdfPath)
@@ -876,6 +883,8 @@ func actualTokens(fm FileMeta, cfg *config.Config) int {
 
 // extractInto 对已预处理的图片调用抽取，并跑两个校验。
 func extractInto(ctx context.Context, p ocr.Provider, fm *FileMeta, cfg *config.Config) {
+	// 不管走精确通道还是模型，返回前统一定一次购买方（精确优先、模型兜底）。
+	defer fillBuyer(fm)
 	path := fm.PNGs[0]
 	abs := path
 	if !filepath.IsAbs(abs) {
@@ -939,6 +948,26 @@ func extractInto(ctx context.Context, p ocr.Provider, fm *FileMeta, cfg *config.
 	fm.TaxChk = string(res.CheckTax(tol))
 }
 
+// fillBuyer 定下这张单据的购买方信息：**精确通道优先，其次模型**。
+//
+// 为什么精确通道优先：PDF 文字层与二维码是票面原文，逐字确定；模型可能把
+// 「合肥工业大学」抄成近形字。两者都有值时不犹豫，取确定的那条。
+// 精确通道缺哪一项就补哪一项（二维码里通常没有购买方），都没有就留空。
+func fillBuyer(fm *FileMeta) {
+	if fm.Exact != nil {
+		fm.BuyerName, fm.BuyerTaxID = fm.Exact.BuyerName, fm.Exact.BuyerTaxID
+	}
+	if fm.OCR == nil {
+		return
+	}
+	if fm.BuyerName == "" {
+		fm.BuyerName = fm.OCR.BuyerName
+	}
+	if fm.BuyerTaxID == "" {
+		fm.BuyerTaxID = fm.OCR.BuyerTaxID
+	}
+}
+
 // exactToResult 把精确通道的结果转成与模型输出同构的 ocr.Result，
 // 这样下游的校验（大写/税额）、匹配、入库全都不用改。
 func exactToResult(f *exact.Fields, kind string) *ocr.Result {
@@ -954,6 +983,9 @@ func exactToResult(f *exact.Fields, kind string) *ocr.Result {
 		InvoiceCode:        f.InvoiceCode,
 		InvoiceNo:          f.InvoiceNo,
 		SellerTaxID:        f.SellerTaxID,
+		// 购买方一并带上：精确通道够用时不调模型，下游仍要能拿到抬头。
+		BuyerName:  f.BuyerName,
+		BuyerTaxID: f.BuyerTaxID,
 		// 票面备注里的订单号 —— 这是"发票↔订单"最强的确定性键
 		OrderNo:  strings.Join(f.OrderNos, ","),
 		Provider: "exact:" + f.Source,
@@ -1677,6 +1709,10 @@ func saveToDB(ctx context.Context, db *store.DB, m *Manifest) error {
 			Filename: f.Filename, MediaType: f.MediaType,
 			SHA256: f.SHA256, SizeBytes: f.Bytes,
 			UpperCheck: f.UpperChk, TaxCheck: f.TaxChk,
+			// 购买方只认票面（精确通道或模型），与表单「购买人」无关；
+			// 空串原样入库，表示票面没读到。
+			BuyerName:  f.BuyerName,
+			BuyerTaxID: f.BuyerTaxID,
 		}
 		if len(f.PNGs) > 0 {
 			e.LocalPNG = f.PNGs[0] // 相对 data/extract

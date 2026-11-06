@@ -108,7 +108,7 @@ func RunSync(opts SyncOptions) error {
 	plans := make([][]plannedRow, len(insts))
 	totalRows := 0
 	for i, inst := range insts {
-		plans[i] = planRows(inst)
+		plans[i] = planRowsWith(cfg, inst)
 		totalRows += len(plans[i])
 	}
 	fmt.Printf("本地库 %d 个实例 → %d 行（一张发票一行）→ %s\n", len(insts), totalRows, tableID)
@@ -410,6 +410,11 @@ type plannedRow struct {
 	Problem string // 非空 = 不能自动通过，必须人看
 	Explain string // 给人看的差异说明（不含哈希/模型等技术细节）
 
+	// Reject 非空 = 这一行的毛病**明确该退回发起人**（缺件 / 重复 / 购买方不符 / 多张发票）。
+	// 「存疑」（金额对不上、配不上组）不设它 —— 那种单留给人审批。
+	// 见 reviewflow.AutoDecide。
+	Reject string
+
 	// OnlyRow = 这个实例**只落一行**（= 整单只有一张发票）。
 	//
 	// ★ 用户 2026-10-13 口径：「多个明细都在一张发票上时，表格里只记录一行，
@@ -430,13 +435,79 @@ func (r plannedRow) title() string {
 	return fmt.Sprintf("发票=%s %s元  %s", shortTail(r.InvoiceNo, 6), amt, r.Verdict)
 }
 
-// planRows 把一个实例拆成"一张发票一行"。
-func planRows(inst store.SyncInstance) []plannedRow {
-	rows := markDupRows(inst, planRowsByGroup(inst))
+// planRows 把一个实例拆成"一张发票一行"（不带配置：老调用点与单测的兼容入口）。
+func planRows(inst store.SyncInstance) []plannedRow { return planRowsWith(nil, inst) }
+
+// planRowsWith 是带配置的版本：除了分组判定，还叠加两类**该退回发起人**的毛病：
+//
+//  1. 购买方不是我们学校（见 buyerProblem）—— 票开错主体，重开才行；
+//  2. 一张发票单里有多张发票（仅对 review.multi_invoice_reject_since 之后发起的实例）。
+//
+// 这两个标记只放进 plannedRow.Reject，不动「核对结果」的取值：表里仍按 存疑/缺件/重复
+// 记录事实，退不退回由 reviewflow 的 AutoDecide 依 Reject 决定。
+func planRowsWith(cfg *config.Config, inst store.SyncInstance) []plannedRow {
+	rows := applyBuyerCheck(cfg, markDupRows(inst, planRowsByGroup(inst)))
 	if len(rows) == 1 {
 		rows[0].OnlyRow = true
 	}
+	if cfg != nil {
+		if n, applicable := multiInvoiceCount(cfg, inst); applicable && n > 1 {
+			reason := fmt.Sprintf("一张发票单只允许一张发票，本单识别到 %d 张", n)
+			for i := range rows {
+				rows[i].Reject = reason
+				rows[i].Problem = joinProblem(rows[i].Problem, reason)
+				rows[i].Explain = explainRow(rows[i])
+			}
+		}
+	}
 	return rows
+}
+
+// applyBuyerCheck 逐行校验「购买方信息」。读不到 → 只标存疑（交人工），
+// 读到了但对不上 → 标 Reject（退回发起人重开）。
+func applyBuyerCheck(cfg *config.Config, rows []plannedRow) []plannedRow {
+	if cfg == nil {
+		return rows
+	}
+	for i := range rows {
+		if len(rows[i].InvoiceEvs) == 0 {
+			continue // 缺件行没有发票可校验
+		}
+		problem, hard := buyerProblem(cfg, rows[i].InvoiceEvs)
+		if problem == "" {
+			continue
+		}
+		rows[i].Problem = joinProblem(rows[i].Problem, problem)
+		if hard {
+			rows[i].Reject = problem
+		}
+		rows[i].Explain = explainRow(rows[i])
+	}
+	return rows
+}
+
+// multiInvoiceCount 返回本单识别到的发票张数，以及"多张发票即退回"这条规则是否适用于本单。
+//
+// 判据用实例发起时间（submission.start_time_ms）与配置的生效时刻比较：更早发起的实例
+// 不追溯，仍按原来的"支付宝可多张发票"口径处理。
+func multiInvoiceCount(cfg *config.Config, inst store.SyncInstance) (int, bool) {
+	from, ok := cfg.Review.MultiInvoiceRejectFrom()
+	if !ok || inst.Sub.StartTimeMS == nil {
+		return 0, false
+	}
+	if time.UnixMilli(*inst.Sub.StartTimeMS).Before(from) {
+		return 0, false
+	}
+	n := 0
+	for _, e := range inst.Evidence {
+		if e.Kind == "invoice" {
+			n++
+		}
+	}
+	if n < len(inst.Groups) {
+		n = len(inst.Groups) // 证据缺失时以分组数兜底
+	}
+	return n, true
 }
 
 // dupProblem 用人话说明"为什么判重复"（首次提交它的实例是审计线索）。
@@ -460,6 +531,7 @@ func markDupRows(inst store.SyncInstance, rows []plannedRow) []plannedRow {
 	for i := range rows {
 		rows[i].Verdict = store.VerdictDuplicate
 		rows[i].Problem = dupProblem(inst.Sub)
+		rows[i].Reject = rows[i].Problem // 重复报销：明确该退回（不能重复报）
 		rows[i].Explain = explainRow(rows[i])
 	}
 	return rows
@@ -484,6 +556,8 @@ func planRowsByGroup(inst store.SyncInstance) []plannedRow {
 		if !hasKind(inst.Evidence, "invoice") {
 			r.Verdict = "缺件"
 			r.Problem = joinProblem(r.Problem, "未识别到发票")
+			// 没有发票 = 材料不全，让发起人补齐后重提（而不是等审批人拒）。
+			r.Reject = "未识别到发票"
 		} else {
 			r.Verdict = "存疑"
 			r.Problem = joinProblem(r.Problem, "识别到发票，但没能与订单/付款配成一组")

@@ -79,6 +79,15 @@ type Rules struct {
 	//   表里看着像"这单被拒了"，人和提交人都会误判。
 	ReviewPending string `yaml:"review_pending"`
 
+	// ── 购买方（开票主体）校验（2026-11-06 用户口径）──
+	//
+	// 发票票面「购买方信息」的名称与纳税人识别号必须**完全一致**，否则这张票不是开给
+	// 我们学校的 → 直接退回发起人重开。名称按去掉空白后逐字相等比较（不做模糊匹配）；
+	// 税号按去空白、转大写后比较。
+	// 置空串 = 关闭该项校验。
+	InvoiceBuyerName  string `yaml:"invoice_buyer_name"`
+	InvoiceBuyerTaxID string `yaml:"invoice_buyer_tax_id"`
+
 	// 流水「发票收集进度」。
 	InvoiceProgressOptions []string `yaml:"invoice_progress_options"`
 	InvoiceProgressTodo    string   `yaml:"invoice_progress_todo"`
@@ -375,6 +384,8 @@ func DefaultDict() Dict {
 			ReviewPass:             "通过",
 			ReviewFail:             "驳回",
 			ReviewPending:          "待审",
+			InvoiceBuyerName:       "合肥工业大学",
+			InvoiceBuyerTaxID:      "12100000400016984P",
 			InvoiceProgressOptions: []string{"待办", "已通过"},
 			InvoiceProgressTodo:    "待办",
 			InvoiceProgressDone:    "已通过",

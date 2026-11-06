@@ -952,9 +952,11 @@ func (s *service) process(ctx context.Context, j job) {
 	if err := pipeline.RunNotify(pipeline.NotifyOptions{CfgPath: s.cfg.Path, MaxSend: 3}); err != nil {
 		fmt.Printf("  ⚠ 通知失败: %v\n", err)
 	}
-	// ★ 全部行一致 → 服务自动同意审批；任一行有问题 → 什么都不做，等人处理
-	if err := pipeline.AutoApproveIfClean(ctx, s.cfg, j.InstanceCode); err != nil {
-		fmt.Printf("  ⚠ 自动同意审批失败: %v\n", err)
+	// ★ 2026-11-06 起由 AutoDecide 统一决策：全部一致 → 自动同意；
+	//   有"明确该退回"的问题（缺件/重复/购买方不符/多张发票）→ 退回发起人；
+	//   只有「存疑」→ 什么都不做，留给人审批。
+	if err := pipeline.AutoDecide(ctx, s.cfg, j.InstanceCode); err != nil {
+		fmt.Printf("  ⚠ 自动判定（同意/退回）失败: %v\n", err)
 	}
 
 	s.processed.Add(1)

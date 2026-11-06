@@ -107,6 +107,13 @@ const systemPrompt = `你是票据信息抽取器。只输出 JSON，不要解�
   → 填 invoice_code；**全电发票没有这一栏，填 null**。
 - 两者都可能被印得很小，请放大看清楚，**不要因为小就填 null**。
 
+【购买方信息 —— 只抄票面，绝不推断】
+- buyer_name / buyer_tax_id 只对**发票**填：票面**左上角「购买方信息」**栏的名称与
+  纳税人识别号（统一社会信用代码）。
+- **逐字原样抄写**，不要简写、不要改字（如「合肥工业大学」不要写成「合工大」）。
+- 读不到就填 null，**禁止编造**，也**不要**拿报销人、购买人、收款方等任何其它栏位来填。
+- 非发票单据（订单截图 / 转账记录 / 行程单）一律填 null —— 这些单据上没有购买方栏。
+
 【其它字段】
 - date: 单据上的日期，**原样抄写**，并遵守下面的「年份规则」
 - counterparty: 发票的销售方名称 / 订单的店铺名 / 转账的收款方
@@ -155,6 +162,8 @@ var jsonSchema = map[string]any{
 			"invoice_no":            map[string]any{"type": []string{"string", "null"}},
 			"check_code":            map[string]any{"type": []string{"string", "null"}},
 			"seller_tax_id":         map[string]any{"type": []string{"string", "null"}},
+			"buyer_name":            map[string]any{"type": []string{"string", "null"}},
+			"buyer_tax_id":          map[string]any{"type": []string{"string", "null"}},
 			"order_no":              map[string]any{"type": []string{"string", "null"}},
 			"alipay_txn_id":         map[string]any{"type": []string{"string", "null"}},
 		},
@@ -162,7 +171,7 @@ var jsonSchema = map[string]any{
 			"kind", "confidence", "amount_incl_tax_cent", "tax_cent", "amount_excl_tax_cent",
 			"amount_incl_tax_upper",
 			"date", "counterparty", "invoice_code", "invoice_no", "check_code",
-			"seller_tax_id", "order_no", "alipay_txn_id",
+			"seller_tax_id", "buyer_name", "buyer_tax_id", "order_no", "alipay_txn_id",
 		},
 		"additionalProperties": false,
 	},
@@ -182,6 +191,8 @@ type rawResult struct {
 	InvoiceNo          *string `json:"invoice_no"`
 	CheckCode          *string `json:"check_code"`
 	SellerTaxID        *string `json:"seller_tax_id"`
+	BuyerName          *string `json:"buyer_name"`
+	BuyerTaxID         *string `json:"buyer_tax_id"`
 	OrderNo            *string `json:"order_no"`
 	AlipayTxnID        *string `json:"alipay_txn_id"`
 }
@@ -309,6 +320,8 @@ func (s *SiliconFlow) Extract(ctx context.Context, img ImageRef) (*Result, error
 	res.InvoiceNo = deref(rr.InvoiceNo)
 	res.CheckCode = deref(rr.CheckCode)
 	res.SellerTaxID = deref(rr.SellerTaxID)
+	res.BuyerName = deref(rr.BuyerName)
+	res.BuyerTaxID = deref(rr.BuyerTaxID)
 	res.OrderNo = deref(rr.OrderNo)
 	res.AlipayTxnID = deref(rr.AlipayTxnID)
 	return res, nil

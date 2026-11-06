@@ -177,7 +177,8 @@ func (d *DB) EvidenceOf(ctx context.Context, instanceCode string) ([]Evidence, e
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT slot, kind, index_no, filename, media_type, sha256, size_bytes,
 		       amount_incl_tax_cent, tax_cent, amount_excl_tax_cent, amount_upper,
-		       date, counterparty, upper_check, tax_check, local_png,
+		       date, counterparty, buyer_name, buyer_tax_id,
+		       upper_check, tax_check, local_png,
 		       invoice_no, invoice_no_src, order_no, alipay_txn_id, local_pngs
 		FROM evidence WHERE instance_code = ? ORDER BY slot, index_no`, instanceCode)
 	if err != nil {
@@ -193,6 +194,7 @@ func (d *DB) EvidenceOf(ctx context.Context, instanceCode string) ([]Evidence, e
 		if err := rows.Scan(&e.Slot, &e.Kind, &e.IndexNo, &e.Filename, &e.MediaType,
 			&e.SHA256, &e.SizeBytes, &e.AmountInclTaxCent, &e.TaxCent,
 			&e.AmountExclTaxCent, &e.AmountUpper, &date, &e.Counterparty,
+			&e.BuyerName, &e.BuyerTaxID,
 			&e.UpperCheck, &e.TaxCheck, &e.LocalPNG,
 			&e.InvoiceNo, &e.InvoiceNoSrc, &e.OrderNo, &e.AlipayTxnID, &pngsJSON); err != nil {
 			return nil, err

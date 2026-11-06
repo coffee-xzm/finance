@@ -46,6 +46,10 @@ type Result struct {
 	InvoiceNo   string `json:"invoice_no"`
 	CheckCode   string `json:"check_code"`
 	SellerTaxID string `json:"seller_tax_id"`
+	// 购买方（发票左上「购买方信息」）。用于核对发票抬头是否为本单位。
+	// 只认票面：读不到就是空串，**不要**用报销人/购买人这类表单字段来补。
+	BuyerName   string `json:"buyer_name"`
+	BuyerTaxID  string `json:"buyer_tax_id"`
 	OrderNo     string `json:"order_no"`      // 商家/店铺订单号
 	AlipayTxnID string `json:"alipay_txn_id"` // 支付宝交易号（配对"订单↔付款"的键）
 
