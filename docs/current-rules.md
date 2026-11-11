@@ -211,6 +211,7 @@ bin/serve -task refresh-meta | regroup | sync-progress
 bin/serve -task balance-notice -instance <采购实例code> [-to <user_id>]   # 余额私信补发/自测
 bin/serve -task unsuppress -instance <发票实例code> [-task-dry]           # 恢复"被人删过"的行
 bin/serve -task purchase-no [-task-force|-task-dry]                       # 补「关联采购审批号」（见 §4.6）
+bin/ledger-invoice [-dry-run=false] [-only <发票实例code>] [-limit N]     # 补收支表「关联发票任务」单号（见 §4.16，默认 dry-run）
 bin/serve -task reconcile [-instance <发票实例code>] [-task-dry]          # 人工改动留痕 + 校验哈希链
 bin/serve -task audit-note [-task-dry]                                    # 在链里追加"假警报声明"（见 §10）
 bin/serve -task cascade -instance <实例code> [-task-apply]                # 级联作废：默认只预演，加 -task-apply 才真删（见 §3.5）
