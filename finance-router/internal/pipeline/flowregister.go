@@ -971,6 +971,8 @@ type ledgerRowView struct {
 	ApplyRaw json.RawMessage
 	// Progress 是「发票收集进度」当前值（已通过的行不用再写，保证回写幂等）。
 	Progress string
+	// InvoiceTask 是「🔗 关联发票任务」附件单元格的原文（判断"这一格是不是已经有人放了文件"）。
+	InvoiceTask json.RawMessage
 	// ProjectGroup 是「🔗 项目组」（品名兜底时用来对部门）。
 	ProjectGroup string
 }
@@ -996,6 +998,7 @@ func listLedgerRows(ctx context.Context, cfg *config.Config, c *feishu.Client,
 			ApplySerial:  urlText(f[F("apply_link")]),
 			ApplyRaw:     f[F("apply_link")],
 			Progress:     textOfField(f[F("invoice_progress")]),
+			InvoiceTask:  f[F("invoice_task")],
 			ProjectGroup: textOfField(f[F("group")]),
 		})
 	}

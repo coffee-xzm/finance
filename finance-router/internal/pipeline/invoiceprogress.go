@@ -38,6 +38,16 @@ type invoiceProgressPlan struct {
 // resolveInvoiceLedgerRows 解析一张发票收集单对应的流水行（不写表）。
 func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	db *store.DB, invoiceCode string) (*invoiceProgressPlan, error) {
+	return resolveInvoiceLedgerRowsOpts(ctx, cfg, c, db, invoiceCode, false)
+}
+
+// resolveInvoiceLedgerRowsOpts 是 resolveInvoiceLedgerRows 的实现。
+//
+// includeDone 为真时**连「发票收集进度」已经是「已通过」的流水行也返回**：
+// 补写「🔗 关联发票任务」要用（进度早就写过、这一列却一直是空的，
+// 见 ledgerinvoice.go）。写进度那条路必须用 false —— 否则会对已通过的行重复 PATCH。
+func resolveInvoiceLedgerRowsOpts(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	db *store.DB, invoiceCode string, includeDone bool) (*invoiceProgressPlan, error) {
 
 	// ① 本地留痕直连。明细口径的发票单只对应它那一个明细的流水行，
 	//    不能回落到整笔采购（否则一张票通过会把别的明细也标成已通过）。
@@ -88,6 +98,9 @@ func resolveInvoiceLedgerRows(ctx context.Context, cfg *config.Config, c *feishu
 		return nil, err
 	}
 	done := cfg.Dict.Rules.InvoiceProgressDone
+	if includeDone {
+		done = "" // 补写附件时不能把已通过的行排除掉
+	}
 	candidates := pickLedgerBySerial(ledger, serials, done,
 		func(raw json.RawMessage) string { return resolver.serialOfRaw(ctx, raw) })
 	if len(candidates) == 0 {
@@ -200,26 +213,44 @@ func markInvoiceCollected(ctx context.Context, cfg *config.Config, client *feish
 		fmt.Printf("  · 发票单 %s 没有需要补写的流水行"+
 			"（可能：该写的那行已是「已通过」／自建单没有「关联采购审批号」／品名+部门不唯一）\n",
 			short(invoiceInstanceCode))
-		return nil
+	} else {
+		base, ok := cfg.Base(config.BaseFlow)
+		tableID := cfg.Table(config.BaseFlow, "ledger")
+		header := cfg.Field("ledger", "invoice_progress")
+		done := cfg.Dict.Rules.InvoiceProgressDone
+		if !ok || tableID == "" || header == "" || done == "" {
+			return fmt.Errorf("配置缺少 flow.ledger 或 invoice_progress 口径")
+		}
+		for _, rid := range plan.Rows {
+			if err := client.UpdateBitableRecord(ctx, base.AppToken, tableID, rid,
+				map[string]any{header: done}); err != nil {
+				return fmt.Errorf("更新流水行 %s 失败: %w%s", rid, err,
+					writeDeniedHint(ctx, client, cfg, base.AppToken, err))
+			}
+		}
+		fmt.Printf("  ✓ 发票收齐 → 流水 %d 行「%s」已写「%s」（%s）\n",
+			len(plan.Rows), header, done, plan.Source)
 	}
 
-	base, ok := cfg.Base(config.BaseFlow)
-	tableID := cfg.Table(config.BaseFlow, "ledger")
-	header := cfg.Field("ledger", "invoice_progress")
-	done := cfg.Dict.Rules.InvoiceProgressDone
-	if !ok || tableID == "" || header == "" || done == "" {
-		return fmt.Errorf("配置缺少 flow.ledger 或 invoice_progress 口径")
+	// ★ 2026-11-09：发票任务的**单号**也写进流水行的「🔗 关联发票任务」
+	//   （超链接列，口径同「🔗 关联申请单ID」，见 ledgerinvoice.go）。
+	//   放在进度写完之后 —— 这一列只给「发票收集进度=已通过」的行写；
+	//   幂等（格子里已有单号就跳过），失败不影响已经写好的进度。
+	if res, ferr := fillLedgerInvoiceTask(ctx, cfg, client, db, invoiceInstanceCode, false); ferr != nil {
+		fmt.Printf("  ⚠ 写「关联发票任务」失败（可跑 ledger-invoice 补）: %v\n", ferr)
+	} else if res.Filled > 0 {
+		fmt.Printf("  ✓ 发票任务单号 %s → 流水 %d 行「关联发票任务」（%s）\n",
+			res.Serial, res.Filled, planSourceOr(plan))
 	}
-	for _, rid := range plan.Rows {
-		if err := client.UpdateBitableRecord(ctx, base.AppToken, tableID, rid,
-			map[string]any{header: done}); err != nil {
-			return fmt.Errorf("更新流水行 %s 失败: %w%s", rid, err,
-				writeDeniedHint(ctx, client, cfg, base.AppToken, err))
-		}
-	}
-	fmt.Printf("  ✓ 发票收齐 → 流水 %d 行「%s」已写「%s」（%s）\n",
-		len(plan.Rows), header, done, plan.Source)
 	return nil
+}
+
+// planSourceOr 只在日志里用：plan 可能是 nil（进度已通过），给个占位。
+func planSourceOr(plan *invoiceProgressPlan) string {
+	if plan == nil || plan.Source == "" {
+		return "已通过的流水行"
+	}
+	return plan.Source
 }
 
 // SyncInvoiceProgressOptions 是"对账补写"的入参。
@@ -299,27 +330,39 @@ func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 			fmt.Printf("  ⚠ %s 解析失败: %v\n", short(it.Instance.Code), err)
 			continue
 		}
+		wrote := 0
 		if plan == nil || len(plan.Rows) == 0 {
 			skipped++
-			continue
-		}
-		fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
-			it.Instance.SerialID, short(it.Instance.Code), len(plan.Rows), strings.Join(plan.Rows, ","))
-		if opts.DryRun {
+		} else if opts.DryRun {
+			fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
+				it.Instance.SerialID, short(it.Instance.Code), len(plan.Rows), strings.Join(plan.Rows, ","))
 			fixed += len(plan.Rows)
-			continue
-		}
-		base, _ := cfg.Base(config.BaseFlow)
-		header := cfg.Field("ledger", "invoice_progress")
-		done := cfg.Dict.Rules.InvoiceProgressDone
-		for _, rid := range plan.Rows {
-			if err := client.UpdateBitableRecord(ctx, base.AppToken,
-				cfg.Table(config.BaseFlow, "ledger"), rid,
-				map[string]any{header: done}); err != nil {
-				fmt.Printf("    ✗ %s: %v\n", rid, err)
-				continue
+		} else {
+			fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
+				it.Instance.SerialID, short(it.Instance.Code), len(plan.Rows), strings.Join(plan.Rows, ","))
+			base, _ := cfg.Base(config.BaseFlow)
+			header := cfg.Field("ledger", "invoice_progress")
+			done := cfg.Dict.Rules.InvoiceProgressDone
+			for _, rid := range plan.Rows {
+				if err := client.UpdateBitableRecord(ctx, base.AppToken,
+					cfg.Table(config.BaseFlow, "ledger"), rid,
+					map[string]any{header: done}); err != nil {
+					fmt.Printf("    ✗ %s: %v\n", rid, err)
+					continue
+				}
+				fixed++
+				wrote++
 			}
-			fixed++
+		}
+		// ★ 2026-11-09：顺手把发票任务单号写进流水行「🔗 关联发票任务」（幂等，格子里有就跳过）。
+		//   quiet（每晚自动对账）只在"这次确实补了进度"时做，避免每天把整表翻一遍；
+		//   历史上"进度早写对、附件一直空"的行由一次性回填（cmd/ledger-invoice）负责。
+		if !opts.DryRun && (wrote > 0 || !opts.Quiet) {
+			if res, ferr := fillLedgerInvoiceTask(ctx, cfg, client, db, it.Instance.Code, false); ferr != nil {
+				fmt.Printf("    ⚠ 转存发票附件失败: %v\n", ferr)
+			} else if res.Filled > 0 {
+				fmt.Printf("    ⊕ 发票任务单号 %s → 流水 %d 行「关联发票任务」\n", res.Serial, res.Filled)
+			}
 		}
 	}
 	if !opts.Quiet || fixed > 0 {

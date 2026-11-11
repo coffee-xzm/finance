@@ -136,6 +136,7 @@ func RunSync(opts SyncOptions) error {
 	for i, inst := range insts {
 		code := inst.Sub.InstanceCode
 		rows := plans[i]
+		createdBefore := created
 
 		// ★ 管理员手工删掉的行 = 有问题、不用填的行（2026-10-16 用户口径）。
 		//
@@ -324,6 +325,20 @@ func RunSync(opts SyncOptions) error {
 				}
 			}
 			fmt.Printf("  ✓ %s #%d record=%s  %s\n", short(code), row.GroupIdx, id, row.title())
+		}
+
+		// ★ 2026-11-09：这张发票单**第一次落表**（新行）时，把它在收支表对应流水行的
+		//   「🔗 关联发票任务」写成本单号（超链接列，口径同「🔗 关联申请单ID」）。
+		//   放在"提交后第一次同步"这个点上：与「发票收集进度」无关 —— 关联是关联，
+		//   收齐状态由进度列自己表达。幂等（格子里已有单号就跳过）。
+		if !dryRun && created > createdBefore {
+			if res, ferr := fillLedgerInvoiceTask(ctx, cfg, client, db, code, false); ferr != nil {
+				fmt.Printf("  ⚠ %s 写流水行「关联发票任务」失败（可跑 ledger-invoice 补）: %v\n",
+					short(code), ferr)
+			} else if res.Filled > 0 {
+				fmt.Printf("  ⊕ %s 发票任务单号 %s → 流水 %d 行「关联发票任务」\n",
+					short(code), res.Serial, res.Filled)
+			}
 		}
 
 		// 记下"这单在表里现在有哪些行"：下次才知道"表里一行都不剩"是人删的
@@ -1277,6 +1292,13 @@ func PurgeInstance(ctx context.Context, cfg *config.Config, instanceCode string)
 				errs = append(errs, fmt.Sprintf("清链头缓存: %v", derr))
 			}
 			_ = db.Close()
+		}
+	}
+	// ★ 2026-11-09：这张发票任务被撤掉（退回/撤回/判重删除）→ 流水行上指向它的
+	//   「🔗 关联发票任务」也要清，否则表里会留一个点不开的死链接。
+	if total > 0 {
+		if err := clearLedgerInvoiceTask(ctx, cfg, client, instanceCode); err != nil {
+			errs = append(errs, fmt.Sprintf("清流水行「关联发票任务」: %v", err))
 		}
 	}
 	if len(errs) > 0 {

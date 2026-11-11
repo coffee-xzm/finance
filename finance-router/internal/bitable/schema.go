@@ -277,7 +277,10 @@ func LedgerTable() Table {
 	f := []Field{
 		{Name: "流水审批ID", Type: TypeURL,
 			Note: "主字段：本行对应的「27-流水登记」实例深链（幂等锚点）", SourceOfTruth: "local"},
-		{Name: "🔗 关联发票任务", Type: TypeAttachment, SourceOfTruth: "human"},
+		{Name: "🔗 关联发票任务", Type: TypeURL,
+			Note: "这张流水对应的「27发票收集」审批单号（链接=审批深链，文本=审批编号）；" +
+				"服务写。2026-11-09 用户要求从附件改成超链接，口径同「🔗 关联申请单ID」",
+			SourceOfTruth: "local"},
 		{Name: "🔗 科目 / 去向", Type: TypeSingleSelect,
 			Options: []string{"项目组物资", "技术组物资", "差旅相关", "个人/老师还款",
 				"裁判系统赔款", "官方物资", "其他（备注）"}, SourceOfTruth: "form"},
