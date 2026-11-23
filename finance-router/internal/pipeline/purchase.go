@@ -506,7 +506,7 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 					return fmt.Errorf("代建发票单失败（流水已写 %d 行）: %w", len(ledgerIDs), err)
 				}
 				fmt.Printf("  ✓ 已代建发票单 %s 并退回发起人\n", short(invoiceCode))
-				_ = notifyApplicant(ctx, cfg, client, info, invoiceCode)
+				_ = notifyApplicant(ctx, cfg, client, info, invoiceCode, "")
 			}
 		}
 	}
@@ -1331,17 +1331,21 @@ func invoiceName(cfg *config.Config, info *purchaseInfo) string {
 // 这是飞书开发者后台的设置（不是代码能改的），但至少要做到：① 日志里说清怎么根治；
 // ② 退而通知管理员（管理员必然在可用范围内），别让"该提醒谁"这件事凭空消失。
 func notifyApplicant(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	info *purchaseInfo, invoiceCode string) error {
+	info *purchaseInfo, invoiceCode, note string) error {
 	if info.ApplicantID == "" {
 		return fmt.Errorf("采购实例没有提交人 user_id，无法通知")
 	}
 	link := buildApprovalApplink(cfg, invoiceCode)
-	text := fmt.Sprintf("【发票收集】采购审批「%s」已通过，已为你创建「27发票收集」审批。\n"+
+	intro := fmt.Sprintf("【发票收集】采购审批「%s」已通过，已为你创建「27发票收集」审批。", info.ProjectName)
+	if note != "" {
+		intro = fmt.Sprintf("【发票收集】采购审批「%s」的发票单已重新创建。\n%s", info.ProjectName, note)
+	}
+	text := fmt.Sprintf("%s\n"+
 		"请补充发票 / 订单截图 / 付款记录后提交：\n%s\n\n"+
 		"⚠ 这张单在飞书里**显示「审批中」是正常的**（它是「退回发起人待重提」，不是等审批人）。\n"+
 		"填法：飞书 →「待办」→ 找到这张「27发票收集」→ 点开 → 补附件 → 点**「提交」**。\n"+
 		"不要用「再次提交」：那会**另开一张新单**，原单会一直挂着（同一笔发票会被记两次）。",
-		info.ProjectName, link)
+		intro, link)
 	return sendWithAdminFallback(ctx, cfg, client, info.ApplicantID, text,
 		fmt.Sprintf("采购「%s」已通过并已代建发票单，请手动提醒他：在飞书「待办」里点开这张单、补齐"+
 			"发票/订单截图/付款记录后点「提交」（不要再开一张新单）：\n%s",
@@ -1408,7 +1412,7 @@ func RemindInvoiceDraft(ctx context.Context, cfg *config.Config, invoiceInstance
 	}
 	fmt.Printf("▶ 重发提醒：采购 %s（%s）→ 提交人 %s\n",
 		short(p.PurchaseInstanceCode), info.ProjectName, info.ApplicantID)
-	return notifyApplicant(ctx, cfg, client, info, invoiceInstanceCode)
+	return notifyApplicant(ctx, cfg, client, info, invoiceInstanceCode, "")
 }
 
 // writeDeniedHint 写被拒时补一句"本应用在该文档的角色"，省得反复猜。

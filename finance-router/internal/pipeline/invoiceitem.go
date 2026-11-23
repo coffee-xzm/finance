@@ -48,10 +48,61 @@ func usePerItemInvoice(ctx context.Context, cfg *config.Config, db *store.DB, pu
 // maybeCreateInvoices 是开票的统一入口：新采购按明细开，老采购按整单开。
 func maybeCreateInvoices(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, purchaseCode string) error {
+	return maybeCreateInvoicesWith(ctx, cfg, client, db, purchaseCode, invoiceBuildOpts{})
+}
+
+// maybeCreateInvoicesWith 是带附加选项的版本（目前只有"拒绝后重开"用）。
+func maybeCreateInvoicesWith(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	db *store.DB, purchaseCode string, opts invoiceBuildOpts) error {
 	if usePerItemInvoice(ctx, cfg, db, purchaseCode) {
-		return maybeCreateInvoicesPerItem(ctx, cfg, client, db, purchaseCode)
+		return maybeCreateInvoicesPerItem(ctx, cfg, client, db, purchaseCode, opts)
 	}
-	return maybeCreateInvoiceForPurchase(ctx, cfg, client, db, purchaseCode)
+	return maybeCreateInvoiceForPurchase(ctx, cfg, client, db, purchaseCode, opts)
+}
+
+// RecreateInvoiceAfterReject 审批人**拒绝**一张发票单后的自动补位：
+// 按当前口径重新代建一张（同一张采购/明细的新单，退回到申请人）并私信他。
+//
+// 为什么要做（2026-11-23 用户口径）：自动退回改成"挂着等审批人"之后，审批人点「拒绝」
+// 就是唯一的"要发起人整改"路径；如果拒绝后不重开，这张票就永远没了，还要人工补开。
+// 重开用**被拒实例的短 code**当幂等键后缀：飞书 UUID 在拒绝后仍被占用，同键会 60012；
+// 同一张被拒的单因此只会重开一次（事件重放也安全：重开后 invoice_item 已有新 code，会跳过）。
+func RecreateInvoiceAfterReject(ctx context.Context, cfg *config.Config, purchaseCode, rejectedInvoiceCode string) error {
+	if cfg == nil || purchaseCode == "" || rejectedInvoiceCode == "" {
+		return nil
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库失败: %w", err)
+	}
+	defer db.Close()
+	prev, ok, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil {
+		return err
+	}
+	if !ok || prev == nil {
+		return nil
+	}
+	if prev.DraftState == "voided" {
+		fmt.Printf("  ⊘ 采购 %s 已被级联作废 → 拒绝后不再重开票\n", short(purchaseCode))
+		return nil
+	}
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	opts := invoiceBuildOpts{
+		KeySuffix: "-R" + short(rejectedInvoiceCode),
+		Note: "⚠ 上一张发票单被审批人拒绝，已按原采购信息重新创建一张；\n" +
+			"请按审批意见修改后提交（不要用「再次提交」，那会另开新单）。",
+	}
+	fmt.Printf("  ↻ 采购 %s 的发票单被拒（%s）→ 按当前口径重开一张\n",
+		short(purchaseCode), short(rejectedInvoiceCode))
+	if err := maybeCreateInvoicesWith(ctx, cfg, client, db, purchaseCode, opts); err != nil {
+		return fmt.Errorf("重开发票单失败: %w", err)
+	}
+	if _, aerr := db.AppendAuditNote(ctx, "system", fmt.Sprintf(
+		"审批人拒绝发票单 %s → 已为采购 %s 自动重开", rejectedInvoiceCode, purchaseCode)); aerr != nil {
+		fmt.Printf("    ⚠ 写链说明失败（不影响重开）: %v\n", aerr)
+	}
+	return nil
 }
 
 // scopeInfoToItem 把采购信息收窄到第 idx 条明细（从 1 起）。纯函数，便于单测。
@@ -99,6 +150,24 @@ func registerFundAndShots(ctx context.Context, cfg *config.Config, client *feish
 	return rff.Source, rff.WorkingCapital, toks
 }
 
+// invoiceBuildOpts 是"代建发票单"的附加选项 —— 目前只有一种用法：
+// 审批人拒绝后**重开**一张（幂等键要换、私信要说清"这是重开的"）。
+type invoiceBuildOpts struct {
+	// KeySuffix 追加到幂等键后面：飞书的 UUID 幂等键在实例被拒绝后**仍然占着**，
+	// 同一个键再建会被 60012 拒绝。用被拒实例的短 code 当后缀 → 同一张被拒的单只重开一次。
+	KeySuffix string
+	// Note 拼进给申请人的私信（重开时说清原因）。
+	Note string
+}
+
+// invoiceIdemKey 组装飞书建单幂等键：<base><suffix>。纯函数，便于回归测试。
+func invoiceIdemKey(base, suffix string) string {
+	if suffix == "" {
+		return base
+	}
+	return base + suffix
+}
+
 // deriveItemIndex 从采购的流水行顺序还原"这是第几条明细"（1 起）。
 //
 // 为什么需要：2026-11-06 之前建的「27-流水登记」留痕里没有序号（item_index=0），
@@ -133,7 +202,7 @@ func indexOfLedgerID(ids []string, ledgerRecordID string) int {
 // maybeCreateInvoicesPerItem 为该采购每个**已登记完成**（flow_register=applied）且还没有
 // 发票单的明细，各代建一张发票单。已经代建过的明细跳过。
 func maybeCreateInvoicesPerItem(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	db *store.DB, purchaseCode string) error {
+	db *store.DB, purchaseCode string, opts invoiceBuildOpts) error {
 
 	prev, ok, err := db.GetPurchase(ctx, purchaseCode)
 	if err != nil {
@@ -194,7 +263,7 @@ func maybeCreateInvoicesPerItem(ctx context.Context, cfg *config.Config, client 
 			}
 			deptByName, _ = loadDepts(ctx, client, db, cfg)
 		}
-		if err := createItemInvoice(ctx, cfg, client, db, deptByName, inv.Code, info, r); err != nil {
+		if err := createItemInvoice(ctx, cfg, client, db, deptByName, inv.Code, info, r, opts); err != nil {
 			errs = append(errs, fmt.Errorf("明细 %d: %w", r.ItemIndex, err))
 		}
 	}
@@ -226,7 +295,7 @@ func createItemInvoicesNoRegister(ctx context.Context, cfg *config.Config, clien
 			LedgerRecordID:       ledgerRecordIDAt(ledgerIDs, i),
 			ItemIndex:            idx,
 		}
-		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg, "", "", nil); err != nil {
+		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg, "", "", nil, invoiceBuildOpts{}); err != nil {
 			errs = append(errs, fmt.Errorf("明细 %d: %w", idx, err))
 		}
 	}
@@ -237,16 +306,17 @@ func createItemInvoicesNoRegister(ctx context.Context, cfg *config.Config, clien
 // 调用 createItemInvoiceWith。
 func createItemInvoice(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, deptByName map[string]string, invoiceApproval string,
-	info *purchaseInfo, reg store.FlowRegisterSync) error {
+	info *purchaseInfo, reg store.FlowRegisterSync, opts invoiceBuildOpts) error {
 
 	fund, capital, shots := registerFundAndShots(ctx, cfg, client, reg.InstanceCode)
-	return createItemInvoiceWith(ctx, cfg, client, db, deptByName, invoiceApproval, info, reg, fund, capital, shots)
+	return createItemInvoiceWith(ctx, cfg, client, db, deptByName, invoiceApproval, info, reg, fund, capital, shots, opts)
 }
 
 // createItemInvoiceWith 是代建一个明细发票单的公共部分：收窄信息、建单、退回发起人、留痕、通知。
 func createItemInvoiceWith(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, deptByName map[string]string, invoiceApproval string,
-	info *purchaseInfo, reg store.FlowRegisterSync, fund, capital string, shots []string) error {
+	info *purchaseInfo, reg store.FlowRegisterSync, fund, capital string, shots []string,
+	opts invoiceBuildOpts) error {
 
 	one, ok := scopeInfoToItem(info, reg.ItemIndex, fund)
 	if !ok {
@@ -254,7 +324,7 @@ func createItemInvoiceWith(ctx context.Context, cfg *config.Config, client *feis
 	}
 	// 「是否走流动资金」→ 发票单「资金来源」（是→流动资金；否→留空）。
 	one.WorkingCapital = capital
-	key := fmt.Sprintf("%s-I%d", info.InstanceCode, reg.ItemIndex)
+	key := invoiceIdemKey(fmt.Sprintf("%s-I%d", info.InstanceCode, reg.ItemIndex), opts.KeySuffix)
 	invoiceCode, err := createInvoiceDraftWithKey(ctx, cfg, client, db, deptByName,
 		invoiceApproval, one, shots, key)
 	base := store.InvoiceItemSync{
@@ -279,7 +349,7 @@ func createItemInvoiceWith(ctx context.Context, cfg *config.Config, client *feis
 	if lerr := writeLedgerInvoiceTaskLink(ctx, cfg, client, invoiceCode, reg.LedgerRecordID); lerr != nil {
 		fmt.Printf("  ⚠ 写流水行「关联发票任务」失败（可跑 ledger-invoice 补）: %v\n", lerr)
 	}
-	_ = notifyApplicant(ctx, cfg, client, one, invoiceCode)
+	_ = notifyApplicant(ctx, cfg, client, one, invoiceCode, opts.Note)
 	return nil
 }
 

@@ -888,11 +888,27 @@ func (s *service) process(ctx context.Context, j job) {
 		//   等流水登记全部完成后 maybeCreateInvoiceForPurchase 只会说"已代建过，跳过" ——
 		//   这张采购就再也开不出票了（实测：发票单被撤回后正是如此）。
 		if p, ok, _ := s.db.PurchaseByInvoice(ctx, j.InstanceCode); ok && p != nil {
+			// 先把流水行上指向这张被拒单的「关联发票任务」清掉（必须在 ClearInvoiceLink 之前：
+			// 之后 invoice_item 的关联就没了，解析不到行）。
+			if cerr := pipeline.ClearLedgerInvoiceTask(ctx, s.cfg, j.InstanceCode); cerr != nil {
+				fmt.Printf("  ⚠ 清流水行「关联发票任务」失败（不影响重开）: %v\n", cerr)
+			}
 			if n, err := s.db.ClearInvoiceLink(ctx, j.InstanceCode); err != nil {
 				fmt.Printf("  ⚠ 清采购 %s 的发票单关联失败: %v\n", short(p.PurchaseInstanceCode), err)
 			} else if n > 0 {
-				fmt.Printf("  ⊖ 已清掉采购 %s 与这张发票单的关联（登记全完成后会重新开票）\n",
-					short(p.PurchaseInstanceCode))
+				fmt.Printf("  ⊖ 已清掉采购 %s 与这张发票单的关联\n", short(p.PurchaseInstanceCode))
+			}
+			// ★ 2026-11-23 用户口径：审批人**拒绝**发票单 = 要发起人整改；
+			//   拒绝后自动按当前口径**重开一张**（退回申请人并私信），别让这张票永远消失、
+			//   也别让人再手工补开。幂等键带被拒实例的短 code，事件重放不会重开两次。
+			if j.Role == config.RoleInvoiceCollect {
+				if rerr := pipeline.RecreateInvoiceAfterReject(ctx, s.cfg,
+					p.PurchaseInstanceCode, j.InstanceCode); rerr != nil {
+					fmt.Printf("  ⚠ 拒绝后自动重开发票单失败（可跑 ledger-invoice / invoice-missing 补）: %v\n", rerr)
+				} else {
+					fmt.Printf("  ↻ 已按当前口径为采购 %s 重开发票单（退回申请人）\n",
+						short(p.PurchaseInstanceCode))
+				}
 			}
 		}
 		fmt.Printf("  ⊖ 实例 %s 状态为「%s」→ 已从本地库剔除（释放其占用的发票号码）\n",

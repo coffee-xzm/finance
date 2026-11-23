@@ -1209,7 +1209,7 @@ func uploadScreenshotsToBitable(ctx context.Context, c *feishu.Client, appToken 
 // 老单退回看流水行的「流水审批ID」。为什么要等全部：发票单是按**整笔采购**开的
 // （「名称」列是所有明细名），少一行就开票，金额/截图都会缺。
 func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	db *store.DB, purchaseCode string) error {
+	db *store.DB, purchaseCode string, opts invoiceBuildOpts) error {
 
 	prev, ok, err := db.GetPurchase(ctx, purchaseCode)
 	if err != nil {
@@ -1310,7 +1310,9 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		fmt.Println("  ⚠ 登记单里没有转账截图，发票单的「付款记录」留空由提交人补")
 	}
 
-	invoiceCode, err := createInvoiceDraft(ctx, cfg, client, db, deptByName, inv.Code, info, payTokens)
+	// 幂等键：老口径默认 = 采购实例号；"拒绝后重开"时加被拒实例的短 code 当后缀。
+	invoiceCode, err := createInvoiceDraftWithKey(ctx, cfg, client, db, deptByName, inv.Code, info,
+		payTokens, invoiceIdemKey(info.InstanceCode, opts.KeySuffix))
 	if err != nil {
 		_ = db.UpsertPurchase(ctx, store.PurchaseSync{
 			PurchaseInstanceCode: purchaseCode, ApprovalCode: info.ApprovalCode,
@@ -1338,7 +1340,7 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 			fmt.Printf("  ⚠ 写流水行 %s「关联发票任务」失败: %v\n", rid, lerr)
 		}
 	}
-	_ = notifyApplicant(ctx, cfg, client, info, invoiceCode)
+	_ = notifyApplicant(ctx, cfg, client, info, invoiceCode, opts.Note)
 	return nil
 }
 

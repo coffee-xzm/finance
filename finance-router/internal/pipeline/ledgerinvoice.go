@@ -105,6 +105,16 @@ func writeLedgerInvoiceTaskLink(ctx context.Context, cfg *config.Config, c *feis
 	return nil
 }
 
+// ClearLedgerInvoiceTask 是 clearLedgerInvoiceTask 的导出包装（审批人拒绝发票单时用）：
+// 把流水行上指向这张（已被拒的）发票单的「🔗 关联发票任务」清掉，避免残留死链接。
+func ClearLedgerInvoiceTask(ctx context.Context, cfg *config.Config, invoiceCode string) error {
+	if cfg == nil || invoiceCode == "" {
+		return nil
+	}
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	return clearLedgerInvoiceTask(ctx, cfg, client, invoiceCode)
+}
+
 // WriteLedgerInvoiceTaskLink 是 writeLedgerInvoiceTaskLink 的导出包装（运维/补漏用）：
 // 给"指定发票单 + 指定流水行"写一次单号，已填就跳过。
 func WriteLedgerInvoiceTaskLink(ctx context.Context, cfgPath, invoiceCode, ledgerRowID string) error {
