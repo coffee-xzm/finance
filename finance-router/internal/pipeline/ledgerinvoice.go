@@ -105,6 +105,25 @@ func writeLedgerInvoiceTaskLink(ctx context.Context, cfg *config.Config, c *feis
 	return nil
 }
 
+// WriteLedgerInvoiceTaskLink 是 writeLedgerInvoiceTaskLink 的导出包装（运维/补漏用）：
+// 给"指定发票单 + 指定流水行"写一次单号，已填就跳过。
+func WriteLedgerInvoiceTaskLink(ctx context.Context, cfgPath, invoiceCode, ledgerRowID string) error {
+	p := cfgPath
+	if p == "" {
+		f, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		p = f
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		return err
+	}
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+	return writeLedgerInvoiceTaskLink(ctx, cfg, client, invoiceCode, ledgerRowID)
+}
+
 // fillLedgerInvoiceTask 把一张发票收集单的单号写进它对应流水行的
 // 「🔗 关联发票任务」。dryRun 为真时只算不写。
 func fillLedgerInvoiceTask(ctx context.Context, cfg *config.Config, c *feishu.Client,

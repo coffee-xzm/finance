@@ -1322,6 +1322,12 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		FlowRegisterCodes:   prev.FlowRegisterCodes,
 		InvoiceInstanceCode: invoiceCode, DraftState: "awaiting_applicant",
 	})
+	// ★ 2026-11-23：老口径（整单一张）也要把单号写进每条明细流水行的「关联发票任务」。
+	for _, rid := range prev.LedgerRecordIDs {
+		if lerr := writeLedgerInvoiceTaskLink(ctx, cfg, client, invoiceCode, rid); lerr != nil {
+			fmt.Printf("  ⚠ 写流水行 %s「关联发票任务」失败: %v\n", rid, lerr)
+		}
+	}
 	_ = notifyApplicant(ctx, cfg, client, info, invoiceCode)
 	return nil
 }

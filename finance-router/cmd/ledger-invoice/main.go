@@ -35,6 +35,8 @@ func main() {
 		dryRun  = flag.Bool("dry-run", true, "只打印计划；要真写请 -dry-run=false")
 		only    = flag.String("only", "", "只处理这些发票实例 code（逗号分隔；先拿一张试跑用）")
 		limit   = flag.Int("limit", 0, "最多处理多少张发票单（0=不限制）")
+		oneInv  = flag.String("invoice", "", "只写这一张发票单的单号（配 -ledger）")
+		oneRow  = flag.String("ledger", "", "只写这一条流水行（配 -invoice）")
 	)
 	flag.Parse()
 
@@ -47,6 +49,16 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
+
+	if *oneInv != "" || *oneRow != "" {
+		if *oneInv == "" || *oneRow == "" {
+			panic("-invoice 与 -ledger 必须一起给")
+		}
+		if err := pipeline.WriteLedgerInvoiceTaskLink(ctx, *cfgPath, *oneInv, *oneRow); err != nil {
+			panic(err)
+		}
+		return
+	}
 
 	if err := pipeline.BackfillLedgerInvoiceTasks(ctx, pipeline.LedgerInvoiceTaskOptions{
 		CfgPath: *cfgPath,
