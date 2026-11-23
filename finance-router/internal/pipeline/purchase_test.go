@@ -579,3 +579,56 @@ func TestRowImages(t *testing.T) {
 		t.Errorf("老实例第二行不该挂整单的图: %v", got)
 	}
 }
+
+// TestBuildInvoiceFormCategoryCopyAndWorkingCapital 锁住 2026-11-23 的两条补充：
+//  ① 「物资种类」：采购类别与发票单选项**同名**时照抄（视觉物资/机械外购件 这类）；
+//  ② 「资金来源」：新登记表单没有「金额来源」→ 按「是否走流动资金」推，
+//     是 → 流动资金；否 → 留空（个人/老师垫付分不清，用户口径不猜）。
+func TestBuildInvoiceFormCategoryCopyAndWorkingCapital(t *testing.T) {
+	cfg := &config.Config{Dict: config.DefaultDict()}
+	mtID := cfg.Control(config.RoleInvoiceCollect, "material_type")
+	fsID := cfg.Control(config.RoleInvoiceCollect, "fund_source")
+
+	// ① 采购类别=视觉物资：不在映射表，但与「物资种类」选项同名 → 照抄
+	form, notes := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1", Category: "视觉物资",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+	mt := formItem(t, form, mtID)
+	if mt == nil {
+		t.Fatalf("同名类别应照抄成「物资种类」，实际未预填：%#v", form)
+	}
+	if want := cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", "视觉物资"); mt["value"] != want {
+		t.Errorf("「物资种类」= %v，应为视觉物资的选项 value %v", mt["value"], want)
+	}
+	if !strings.Contains(strings.Join(notes, " "), "物资种类 = 视觉物资") {
+		t.Errorf("说明里应写明照抄来源，实际: %v", notes)
+	}
+
+	// 「其他」不是选项 → 仍然留空（不猜）
+	formOther, _ := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", Category: "其他",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+	if formItem(t, formOther, mtID) != nil {
+		t.Error("采购类别=其他 不该猜出物资种类")
+	}
+
+	// ② 是否走流动资金=是 → 资金来源=流动资金
+	form2, _ := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1", WorkingCapital: "是",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+	fs := formItem(t, form2, fsID)
+	if fs == nil {
+		t.Fatalf("走流动资金时应预填「资金来源」：%#v", form2)
+	}
+	if want := cfg.OptionValue(config.RoleInvoiceCollect, "资金来源", "流动资金"); fs["value"] != want {
+		t.Errorf("「资金来源」= %v，应为流动资金的选项 value %v", fs["value"], want)
+	}
+
+	// 否 → 留空
+	form3, _ := buildInvoiceForm(cfg, &purchaseInfo{
+		ProjectGroup: "视觉组", ApplicantID: "u1", WorkingCapital: "否",
+	}, map[string]string{"视觉组": "od-0"}, nil)
+	if formItem(t, form3, fsID) != nil {
+		t.Error("不走流动资金时应把「资金来源」留空（个人/老师垫付分不清）")
+	}
+}

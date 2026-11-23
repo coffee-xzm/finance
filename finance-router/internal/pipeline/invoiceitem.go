@@ -68,21 +68,22 @@ func scopeInfoToItem(info *purchaseInfo, idx int, fundSource string) (*purchaseI
 	return &one, true
 }
 
-// registerFundAndShots 读一张流水登记单的金额来源与转账截图（转存为审批附件）。
-// code 为空（没有登记单，例如无登记人的老流程）返回空。读取失败只告警、不中断开票。
+// registerFundAndShots 读一张流水登记单的「金额来源 / 是否走流动资金」与转账截图
+// （截图转存为审批附件）。code 为空（没有登记单，例如无登记人的老流程）返回空。
+// 读取失败只告警、不中断开票。
 func registerFundAndShots(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	code string) (string, []string) {
+	code string) (source, workingCapital string, shots []string) {
 	if code == "" {
-		return "", nil
+		return "", "", nil
 	}
 	rdet, _, err := client.GetInstanceDetail(ctx, code)
 	if err != nil {
 		fmt.Printf("  ⚠ 读登记单 %s 失败（少一张付款截图）: %v\n", short(code), err)
-		return "", nil
+		return "", "", nil
 	}
 	rws, err := feishu.ParseForm(rdet.Form)
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	rff := parseFlowForm(cfg, rws)
 	var toks []string
@@ -95,7 +96,7 @@ func registerFundAndShots(ctx context.Context, cfg *config.Config, client *feish
 		}
 		toks = append(toks, tok)
 	}
-	return rff.Source, toks
+	return rff.Source, rff.WorkingCapital, toks
 }
 
 // deriveItemIndex 从采购的流水行顺序还原"这是第几条明细"（1 起）。
@@ -225,7 +226,7 @@ func createItemInvoicesNoRegister(ctx context.Context, cfg *config.Config, clien
 			LedgerRecordID:       ledgerRecordIDAt(ledgerIDs, i),
 			ItemIndex:            idx,
 		}
-		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg, "", nil); err != nil {
+		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg, "", "", nil); err != nil {
 			errs = append(errs, fmt.Errorf("明细 %d: %w", idx, err))
 		}
 	}
@@ -238,19 +239,21 @@ func createItemInvoice(ctx context.Context, cfg *config.Config, client *feishu.C
 	db *store.DB, deptByName map[string]string, invoiceApproval string,
 	info *purchaseInfo, reg store.FlowRegisterSync) error {
 
-	fund, shots := registerFundAndShots(ctx, cfg, client, reg.InstanceCode)
-	return createItemInvoiceWith(ctx, cfg, client, db, deptByName, invoiceApproval, info, reg, fund, shots)
+	fund, capital, shots := registerFundAndShots(ctx, cfg, client, reg.InstanceCode)
+	return createItemInvoiceWith(ctx, cfg, client, db, deptByName, invoiceApproval, info, reg, fund, capital, shots)
 }
 
 // createItemInvoiceWith 是代建一个明细发票单的公共部分：收窄信息、建单、退回发起人、留痕、通知。
 func createItemInvoiceWith(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, deptByName map[string]string, invoiceApproval string,
-	info *purchaseInfo, reg store.FlowRegisterSync, fund string, shots []string) error {
+	info *purchaseInfo, reg store.FlowRegisterSync, fund, capital string, shots []string) error {
 
 	one, ok := scopeInfoToItem(info, reg.ItemIndex, fund)
 	if !ok {
 		return fmt.Errorf("采购 %s 没有第 %d 条明细", short(info.InstanceCode), reg.ItemIndex)
 	}
+	// 「是否走流动资金」→ 发票单「资金来源」（是→流动资金；否→留空）。
+	one.WorkingCapital = capital
 	key := fmt.Sprintf("%s-I%d", info.InstanceCode, reg.ItemIndex)
 	invoiceCode, err := createInvoiceDraftWithKey(ctx, cfg, client, db, deptByName,
 		invoiceApproval, one, shots, key)

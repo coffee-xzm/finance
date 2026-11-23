@@ -45,8 +45,12 @@ type flowForm struct {
 	Expense      float64  // 支出金额
 	DateMS       int64    // 转账日期
 	Note         string   // 备注
-	Source       string   // 金额来源
+	Source       string   // 金额来源（老表单控件；新表单已删）
 	Destination  string   // 金额去向
+	// WorkingCapital 是「是否走流动资金」（是/否）。2026-11 的新登记表单把
+	// 「金额来源」删了、换成这个控件 —— 发票单的「资金来源」只能从它推：
+	// 是 → 流动资金；否 → 留空（个人/老师垫付分不清，用户 2026-11-23 口径）。
+	WorkingCapital string
 	Screenshots  []string // 转账截图的临时直链（24h）
 	ApplicantID  string   // 登记人 user_id
 	ApplicantOID string   // 登记人 open_id
@@ -115,6 +119,9 @@ func parseFlowForm(cfg *config.Config, ws []feishu.FormWidget) *flowForm {
 	}
 	if w, ok := get("source", "金额来源"); ok {
 		f.Source = optionText(cfg, "金额来源", w.Value)
+	}
+	if w, ok := get("working_capital", "是否走流动资金"); ok {
+		f.WorkingCapital = optionText(cfg, "是否走流动资金", w.Value)
 	}
 	if w, ok := get("destination", "金额去向"); ok {
 		f.Destination = optionText(cfg, "金额去向", w.Value)
@@ -1283,6 +1290,9 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		// 「资金来源」。多行流水取第一条非空值：同一笔采购的钱来源应当一致。
 		if info.LedgerFundSource == "" && rff.Source != "" {
 			info.LedgerFundSource = rff.Source
+		}
+		if info.WorkingCapital == "" && rff.WorkingCapital != "" {
+			info.WorkingCapital = rff.WorkingCapital
 		}
 		for i, u := range rff.Screenshots {
 			tok, err := downloadAndUploadApprovalFile(ctx, client, u,

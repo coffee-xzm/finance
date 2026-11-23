@@ -380,7 +380,12 @@ func DefaultDict() Dict {
 			TechGroups:             []string{"硬件组", "机械组", "电控组", "视觉组"},
 			SubjectTech:            "技术组物资",
 			SubjectProject:         "项目组物资",
-			DeptAlias:              map[string]string{"工程组": "重装组", "英雄组": "重装组"},
+			DeptAlias: map[string]string{
+				"工程组": "重装组",
+				"英雄组": "重装组",
+				// 2026-11-23 用户口径：算法组不是飞书部门，默认与视觉组等同。
+				"算法组": "视觉组",
+			},
 			ReviewPass:             "通过",
 			ReviewFail:             "驳回",
 			ReviewPending:          "待审",

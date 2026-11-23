@@ -115,6 +115,10 @@ func TestDeptAliasAndResolve(t *testing.T) {
 	if got := c.DeptAlias("视觉组"); got != "视觉组" {
 		t.Errorf("无别名时不应改动: %s", got)
 	}
+	// 2026-11-23 用户口径：算法组不是飞书部门，默认与视觉组等同。
+	if got := c.DeptAlias("算法组"); got != "视觉组" {
+		t.Errorf("DeptAlias(算法组) = %s，应为视觉组", got)
+	}
 	if od, ok := c.ResolveDept("视觉组"); !ok || od == "" {
 		t.Error("视觉组的 open_department_id 应能从 dept_map 解析")
 	}

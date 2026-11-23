@@ -47,6 +47,8 @@ type purchaseInfo struct {
 	ProjectGroup  string
 	Category      string
 	ProjectName   string
+	// WorkingCapital 是登记单的「是否走流动资金」（是/否）；新表单用它替代了「金额来源」。
+	WorkingCapital string
 	// MultiOrder 是「是否有多张订单」（radioV2，值就是「是」/「否」）。
 	//
 	// ★ 2026-10-22 新增控件（required）。语义：**这张采购单最终会不会有多张订单**
@@ -1244,7 +1246,15 @@ func buildInvoiceForm(cfg *config.Config, info *purchaseInfo,
 	}
 	if id := cfg.Control(config.RoleInvoiceCollect, "material_type"); id != "" {
 		// 判不出（如「采购类别=其他」、老实例没读到类别）就留空 —— 宁留空不猜。
-		if text := cfg.Dict.Rules.PurchaseCategoryMap[info.Category]; text != "" {
+		text := cfg.Dict.Rules.PurchaseCategoryMap[info.Category]
+		if text == "" && info.Category != "" {
+			// 「同名照抄」：采购类别与发票单「物资种类」的选项**逐字相同**时直接用
+			// （2026-11-23：机械外购件 / 视觉物资 这类在两边同名，属于照抄不是推断）。
+			if cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", info.Category) != "" {
+				text = info.Category
+			}
+		}
+		if text != "" {
 			if v := cfg.OptionValue(config.RoleInvoiceCollect, "物资种类", text); v != "" {
 				form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
 				notes = append(notes, fmt.Sprintf("物资种类 = %s（采购类别=%s）", text, info.Category))
@@ -1256,10 +1266,20 @@ func buildInvoiceForm(cfg *config.Config, info *purchaseInfo,
 		}
 	}
 	if id := cfg.Control(config.RoleInvoiceCollect, "fund_source"); id != "" {
-		if text := cfg.Dict.Rules.FundSourceMap[info.LedgerFundSource]; text != "" {
+		text := cfg.Dict.Rules.FundSourceMap[info.LedgerFundSource]
+		if text == "" && info.LedgerFundSource == "" && info.WorkingCapital == "是" {
+			// 新登记表单没有「金额来源」，只有「是否走流动资金」。
+			// 用户 2026-11-23 口径：是 → 流动资金；否 → 留空（个人/老师垫付分不清，不猜）。
+			text = "流动资金"
+		}
+		if text != "" {
 			if v := cfg.OptionValue(config.RoleInvoiceCollect, "资金来源", text); v != "" {
 				form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
-				notes = append(notes, fmt.Sprintf("资金来源 = %s（金额来源=%s）", text, info.LedgerFundSource))
+				src := info.LedgerFundSource
+				if src == "" {
+					src = "是否走流动资金=是"
+				}
+				notes = append(notes, fmt.Sprintf("资金来源 = %s（%s）", text, src))
 			} else {
 				notes = append(notes, fmt.Sprintf("⚠ 资金来源 %q 在字典 options 里没有 value，留空", text))
 			}
