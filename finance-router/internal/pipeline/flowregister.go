@@ -606,10 +606,23 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 		ledgerRecID = recID
 		fmt.Printf("  ✓ 已新建流水行 %s（登记人自建流水，无采购来源）\n", recID)
 	}
+	// ★ 2026-11-23：这次 upsert 必须带上"第几条明细"。
+	//   以前漏传 ItemIndex，ON CONFLICT 会把建单时写好的序号刷成 0
+	//   → 新口径的开票判据 item_index>0 不成立 → 登记完成后**一张发票单都不建**
+	//   （实测 11-08 起 20 笔已登记完成的采购全都没发票单，用户报「关联人没收到发票单」）。
+	//   序号来源：本地已有序号 > 按采购的流水行顺序还原。
+	regIdx := 0
+	if prevReg, found, rerr := db.GetFlowRegister(ctx, opts.Instance); rerr == nil && found {
+		regIdx = prevReg.ItemIndex
+	}
+	if regIdx <= 0 {
+		regIdx = deriveItemIndex(ctx, db, purchaseCode, ledgerRecID)
+	}
 	if err := db.UpsertFlowRegister(ctx, store.FlowRegisterSync{
 		InstanceCode:         opts.Instance,
 		PurchaseInstanceCode: purchaseCode,
 		LedgerRecordID:       ledgerRecID,
+		ItemIndex:            regIdx,
 		State:                store.FlowRegisterApplied,
 	}); err != nil {
 		fmt.Printf("  ⚠ 本地留痕失败（不影响流水）: %v\n", err)

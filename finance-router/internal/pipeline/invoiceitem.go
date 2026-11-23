@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/coffee/finance-router/internal/config"
@@ -97,6 +98,37 @@ func registerFundAndShots(ctx context.Context, cfg *config.Config, client *feish
 	return rff.Source, toks
 }
 
+// deriveItemIndex 从采购的流水行顺序还原"这是第几条明细"（1 起）。
+//
+// 为什么需要：2026-11-06 之前建的「27-流水登记」留痕里没有序号（item_index=0），
+// 后来"登记 applied"那次 upsert 又会把它刷成 0。老单没有序号就不能走
+// "一明细一发票单"（判据 item_index>0）→ 发票单永远不建。
+// purchase_sync.ledger_record_ids 是**按明细顺序**记的，用来还原序号是确定的。
+func deriveItemIndex(ctx context.Context, db *store.DB, purchaseCode, ledgerRecordID string) int {
+	if db == nil || purchaseCode == "" || ledgerRecordID == "" {
+		return 0
+	}
+	p, ok, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil || !ok || p == nil {
+		return 0
+	}
+	return indexOfLedgerID(p.LedgerRecordIDs, ledgerRecordID)
+}
+
+// indexOfLedgerID 在"按明细顺序"的流水行列表里找某行是第几条（1 起；找不到 0）。
+// 纯函数，单独拎出来便于回归测试。
+func indexOfLedgerID(ids []string, ledgerRecordID string) int {
+	if ledgerRecordID == "" {
+		return 0
+	}
+	for i, id := range ids {
+		if id == ledgerRecordID {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // maybeCreateInvoicesPerItem 为该采购每个**已登记完成**（flow_register=applied）且还没有
 // 发票单的明细，各代建一张发票单。已经代建过的明细跳过。
 func maybeCreateInvoicesPerItem(ctx context.Context, cfg *config.Config, client *feishu.Client,
@@ -126,8 +158,22 @@ func maybeCreateInvoicesPerItem(ctx context.Context, cfg *config.Config, client 
 	var deptByName map[string]string
 	var errs []error
 	for _, r := range regs {
-		if r.ItemIndex <= 0 || r.State != store.FlowRegisterApplied {
-			continue // 自建登记单（无采购序号）或还没登记完的明细，不开
+		if r.State != store.FlowRegisterApplied {
+			continue // 还没登记完的明细，不开
+		}
+		if r.ItemIndex <= 0 {
+			// 老登记单没有序号（或曾被刷成 0）→ 按采购的流水行顺序还原并落库。
+			if idx := deriveItemIndex(ctx, db, purchaseCode, r.LedgerRecordID); idx > 0 {
+				r.ItemIndex = idx
+				if err := db.UpsertFlowRegister(ctx, r); err != nil {
+					fmt.Printf("  ⚠ 登记单 %s 的明细序号落库失败（继续开票）: %v\n",
+						short(r.InstanceCode), err)
+				}
+				fmt.Printf("  · 登记单 %s 补上明细序号 = %d（按采购流水行顺序）\n",
+					short(r.InstanceCode), idx)
+			} else {
+				continue // 自建登记单（无采购来源）→ 不开票
+			}
 		}
 		existing, found, err := db.GetInvoiceItem(ctx, purchaseCode, r.ItemIndex)
 		if err != nil {
@@ -225,6 +271,11 @@ func createItemInvoiceWith(ctx context.Context, cfg *config.Config, client *feis
 			reg.ItemIndex, short(invoiceCode), err)
 	}
 	fmt.Printf("  ✓ 明细 %d 已代建发票单 %s 并退回发起人\n", reg.ItemIndex, short(invoiceCode))
+	// 发票单一建出来就把单号关联进流水行「🔗 关联发票任务」（超链接列，见 ledgerinvoice.go）。
+	// 这时候单号已经确定，不用等申请人提交/审批 —— 关联的是"这张任务单"，不是"票收齐没有"。
+	if lerr := writeLedgerInvoiceTaskLink(ctx, cfg, client, invoiceCode, reg.LedgerRecordID); lerr != nil {
+		fmt.Printf("  ⚠ 写流水行「关联发票任务」失败（可跑 ledger-invoice 补）: %v\n", lerr)
+	}
 	_ = notifyApplicant(ctx, cfg, client, one, invoiceCode)
 	return nil
 }
@@ -245,4 +296,122 @@ func itemInvoicesAllAwaiting(ctx context.Context, db *store.DB, purchaseCode str
 		}
 	}
 	return n == total
+}
+
+// MissingInvoiceOptions 是「补开漏掉的发票单」任务的入参。
+type MissingInvoiceOptions struct {
+	CfgPath string
+	// DryRun 为真时只打印"哪些采购该开票、开了几条"，不写任何东西、不发通知。
+	DryRun bool
+	// Only 是采购实例 code 白名单；非空时只处理这些采购。
+	Only []string
+}
+
+// BackfillMissingInvoices 给「流水登记已经完成、但发票单没建出来」的采购补开票。
+//
+// 为什么会有漏（2026-11-23 用户报「关联人没收到发票单」）：
+// 「一明细一发票单」的判据是 flow_register.item_index > 0；但 2026-11-06 之前建的
+// 登记单留痕里没有序号，且"登记 applied"那次 upsert 以前会把它刷成 0 →
+// 判据永远不成立，登记完成后**一张发票单都不建**（invoice_item 表 0 行就是这个证据）。
+// 现在：① 代码里补了序号还原；② store 层加了"序号不许被 0 覆盖"的护栏；
+// ③ 这个任务负责把已经漏掉的补出来（按新/老口径自动分流，见 maybeCreateInvoices）。
+//
+// 幂等：已开过票的明细跳过（invoice_item / purchase_sync.invoice_instance_code）；
+// 没登记完的采购走 maybeCreateInvoices 自己的"暂不开票"判据，不会提前开。
+func BackfillMissingInvoices(ctx context.Context, opts MissingInvoiceOptions) error {
+	p := opts.CfgPath
+	if p == "" {
+		f, err := config.FindConfigFile()
+		if err != nil {
+			return err
+		}
+		p = f
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("打开本地库 %s: %w", cfg.Paths.DB, err)
+	}
+	defer db.Close()
+	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
+
+	only := map[string]bool{}
+	for _, x := range opts.Only {
+		if x = strings.TrimSpace(x); x != "" {
+			only[x] = true
+		}
+	}
+	purchases, err := db.AllPurchases(ctx)
+	if err != nil {
+		return fmt.Errorf("读采购留痕失败: %w", err)
+	}
+	fmt.Printf("补开漏掉的发票单：本地库 %d 笔采购\n", len(purchases))
+	if opts.DryRun {
+		fmt.Println("（dry-run：只打印计划，不建单、不发通知）")
+	}
+
+	var checked, ready, skipped, failed int
+	for _, pur := range purchases {
+		code := pur.PurchaseInstanceCode
+		if len(only) > 0 && !only[code] {
+			continue
+		}
+		if pur.DraftState == "voided" || pur.InvoiceInstanceCode != "" {
+			continue // 作废的、老口径已开过票的，跳过
+		}
+		checked++
+		regs, rerr := db.FlowRegistersOfPurchase(ctx, code)
+		if rerr != nil {
+			fmt.Printf("  ✗ %s 读登记留痕失败: %v\n", short(code), rerr)
+			failed++
+			continue
+		}
+		applied := 0
+		for _, r := range regs {
+			if r.State == store.FlowRegisterApplied {
+				applied++
+			}
+		}
+		if applied == 0 {
+			continue // 还没登记完 → 现在不该开票
+		}
+		items, _ := db.InvoiceItemsOfPurchase(ctx, code)
+		opened := 0
+		for _, it := range items {
+			if it.InvoiceInstanceCode != "" {
+				opened++
+			}
+		}
+		if opened >= applied {
+			skipped++
+			continue
+		}
+		if opts.DryRun {
+			day := pur.CreatedAt
+			if len(day) > 10 {
+				day = day[:10]
+			}
+			fmt.Printf("  · %s 创建 %s：已登记 %d 条、已开票 %d 条 → 待开 %d 条\n",
+				short(code), day, applied, opened, applied-opened)
+			ready++
+			continue
+		}
+		if err := maybeCreateInvoices(ctx, cfg, client, db, code); err != nil {
+			fmt.Printf("  ✗ %s 补开票失败: %v\n", short(code), err)
+			failed++
+			continue
+		}
+		ready++
+		fmt.Printf("  ✓ 采购 %s 已按口径补开票（已登记 %d 条）\n", short(code), applied)
+	}
+
+	fmt.Printf("\n汇总：检查 %d 笔，需补开 %d 笔，已有票跳过 %d 笔，失败 %d 笔\n",
+		checked, ready, skipped, failed)
+	if opts.DryRun {
+		fmt.Println("（dry-run：没有建单；去掉 -task-dry 才会真跑）")
+	}
+	return nil
 }

@@ -1149,6 +1149,17 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		return pipeline.BackfillPurchaseNo(pipeline.PurchaseNoBackfillOptions{
 			CfgPath: cfgPath, DryRun: dry, Force: force,
 		})
+	case "invoice-missing":
+		// 补开"流水登记已完成、但发票单没建出来"的采购（加 -task-dry 只预演）。
+		c, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+		defer cancel()
+		var only []string
+		if strings.TrimSpace(instance) != "" {
+			only = append(only, instance)
+		}
+		return pipeline.BackfillMissingInvoices(c, pipeline.MissingInvoiceOptions{
+			CfgPath: cfgPath, DryRun: dry, Only: only,
+		})
 	case "audit-note":
 		return pipeline.AnnotateFalseHumanEdits(cfgPath, dry)
 	case "repair-images":
@@ -1161,6 +1172,6 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		}
 		return pipeline.CascadeTask(cfgPath, instance)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | audit-note | cascade | repair-images）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | invoice-missing | audit-note | cascade | repair-images）", task)
 	}
 }

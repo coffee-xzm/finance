@@ -59,6 +59,40 @@ func (d *DB) GetPurchase(ctx context.Context, instanceCode string) (*PurchaseSyn
 	return &p, true, nil
 }
 
+// AllPurchases 取全部采购处理记录（按创建时间升序）。回填/对账用。
+func (d *DB) AllPurchases(ctx context.Context) ([]PurchaseSync, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT purchase_instance_code, approval_code, applicant_user_id, purchase_status,
+		       project_group, mirror_record_id, ledger_record_ids, request_record_ids,
+		       flow_register_codes, invoice_instance_code, draft_state, last_error, created_at, updated_at
+		  FROM purchase_sync ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PurchaseSync
+	for rows.Next() {
+		var p PurchaseSync
+		var ledger, request, flowReg string
+		if err := rows.Scan(&p.PurchaseInstanceCode, &p.ApprovalCode, &p.ApplicantUserID,
+			&p.PurchaseStatus, &p.ProjectGroup, &p.MirrorRecordID, &ledger, &request, &flowReg,
+			&p.InvoiceInstanceCode, &p.DraftState, &p.LastError, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if ledger != "" {
+			_ = json.Unmarshal([]byte(ledger), &p.LedgerRecordIDs)
+		}
+		if request != "" {
+			_ = json.Unmarshal([]byte(request), &p.RequestRecordIDs)
+		}
+		if flowReg != "" {
+			_ = json.Unmarshal([]byte(flowReg), &p.FlowRegisterCodes)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // UpsertPurchase 写入/更新一条采购处理记录。
 func (d *DB) UpsertPurchase(ctx context.Context, p PurchaseSync) error {
 	now := time.Now().Format(time.RFC3339)

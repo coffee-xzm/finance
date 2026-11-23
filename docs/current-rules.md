@@ -29,7 +29,7 @@
 
 | 多维表格 | 一行 = 什么 | 关键列 |
 |---|---|---|
-| **27 - 收支表**`flow.ledger` | 一条采购明细（或一条收入/本金） | 流水审批ID（指向登记单，幂等锚点）、🔗 科目/去向、🔗 项目组、🔗 金额、🔗 付款/收款截图、🔗 关联发票任务（指向发票收集单，见 §4.16）、发票收集进度 |
+| **27 - 收支表**`flow.ledger` | 一条采购明细（或一条收入/本金） | 流水审批ID（指向登记单，幂等锚点）、🔗 科目/去向、🔗 项目组、🔗 金额、🔗 付款/收款截图、🔗 关联发票任务（指向发票收集单，见 §4.17）、发票收集进度 |
 | **27采购申请表**`purchase_request.request` | 一条采购明细（18 列契约） | 所属项目组、项目名称、**项目审批负责人**、费用明细_名称/金额、商品图片、`SourceID`（= 采购实例 code） |
 | **报销核对**`review.review` | **一张发票** | 审批实例号、发票号码、三个附件格（发票 / 订单截图 / 付款记录）、核对结果、差异说明、人工审核、审核备注、已归档 |
 | **报销整合** | 报销核对里"人工审核=通过"的行 | 追加式副本（附件跨表不能复用 token → 重新上传） |
@@ -134,7 +134,13 @@
     （识别失败不等于票开错）。取数：PDF 走文字层精确通道，图片发票走 OCR。
 15. 发票 PDF 进表前一律**转成 PNG**（300dpi，`pdftoppm`，多页逐页上传、第 2 页起文件名加「-第N页」）；
     「发票」附件格里存的是图片，原 PDF 默认不留存（`keepPDF=false`）。OCR 也只喂 PNG。
-16. **收支表「🔗 关联发票任务」= 这张流水对应的「27发票收集」单号**（2026-11-09 用户口径：
+16. **「一明细一发票单」的开票判据是 `flow_register.item_index > 0`**（2026-11-23 修）：
+    这个序号以前在「流水登记 applied」那次 upsert 里**漏传**，被 ON CONFLICT 刷成 0 →
+    2026-11-06 之后登记完成的采购**一张发票单都没建**（`invoice_item` 表 0 行，
+    用户报「关联人没收到发票单」）。现在：① 代码按 `purchase_sync.ledger_record_ids`
+    的顺序还原序号；② store 层加护栏「序号不许被 0 覆盖」；③ 老登记单在开票前自动补序号。
+    漏掉的补跑：`serve -task invoice-missing [-task-dry | -task-instance <采购code>]`。
+17. **收支表「🔗 关联发票任务」= 这张流水对应的「27发票收集」单号**（2026-11-09 用户口径：
     「要关联的是单号啊，就像关联申请单ID那一列」）。这一列原来是附件列，2026-11-09 已改成
     **超链接（URL）字段**，写法与「🔗 关联申请单ID」一致：`{"link": 审批深链, "text": 审批编号}`。
     - 触发点：① 发票单**第一次落表**（提交后首次同步建出核对行）时写；② 审批通过回写进度时兜底再写一次；
@@ -211,7 +217,8 @@ bin/serve -task refresh-meta | regroup | sync-progress
 bin/serve -task balance-notice -instance <采购实例code> [-to <user_id>]   # 余额私信补发/自测
 bin/serve -task unsuppress -instance <发票实例code> [-task-dry]           # 恢复"被人删过"的行
 bin/serve -task purchase-no [-task-force|-task-dry]                       # 补「关联采购审批号」（见 §4.6）
-bin/ledger-invoice [-dry-run=false] [-only <发票实例code>] [-limit N]     # 补收支表「关联发票任务」单号（见 §4.16，默认 dry-run）
+bin/serve -task invoice-missing [-task-dry] [-task-instance <采购code>]  # 补开漏掉的发票单（见 §4.16）
+bin/ledger-invoice [-dry-run=false] [-only <发票实例code>] [-limit N]     # 补收支表「关联发票任务」单号（见 §4.17，默认 dry-run）
 bin/serve -task reconcile [-instance <发票实例code>] [-task-dry]          # 人工改动留痕 + 校验哈希链
 bin/serve -task audit-note [-task-dry]                                    # 在链里追加"假警报声明"（见 §10）
 bin/serve -task cascade -instance <实例code> [-task-apply]                # 级联作废：默认只预演，加 -task-apply 才真删（见 §3.5）

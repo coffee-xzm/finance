@@ -64,6 +64,47 @@ func invoiceTaskLink(ctx context.Context, cfg *config.Config, c *feishu.Client,
 	return out, nil
 }
 
+// writeLedgerInvoiceTaskLink 发票单一建出来（还是"待提交"草稿）就把单号写进流水行的
+// 「🔗 关联发票任务」。
+//
+// 为什么不等它落表再写：流水登记一完成发票单就建好了，但申请人可能几天后才提交；
+// 这期间流水表这一列空着，看着像"没开票"。单号在草稿阶段就已经分配 → 直接关联。
+// 拿不到单号（极少数）就跳过，等提交后由 sync / ledger-invoice 补。
+func writeLedgerInvoiceTaskLink(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	invoiceCode, ledgerRowID string) error {
+
+	if invoiceCode == "" || ledgerRowID == "" {
+		return nil
+	}
+	flowBase, ok := cfg.Base(config.BaseFlow)
+	tableID := cfg.Table(config.BaseFlow, "ledger")
+	header := cfg.Field("ledger", "invoice_task")
+	if !ok || flowBase.AppToken == "" || tableID == "" || header == "" {
+		return fmt.Errorf("配置缺少 flow.ledger 或 invoice_task 列")
+	}
+	link, err := invoiceTaskLink(ctx, cfg, c, invoiceCode)
+	if err != nil {
+		return fmt.Errorf("取发票单 %s 的单号: %w", short(invoiceCode), err)
+	}
+	if link.Serial == "" {
+		return nil
+	}
+	rec, err := c.GetBitableRecord(ctx, flowBase.AppToken, tableID, ledgerRowID)
+	if err != nil {
+		return fmt.Errorf("读流水行 %s: %w", ledgerRowID, err)
+	}
+	if cur := strings.TrimSpace(urlText(rec.Fields[header])); cur != "" {
+		return nil // 已经有单号（人填的/之前写过）→ 不动
+	}
+	val := map[string]string{"link": link.Applink, "text": link.Serial}
+	if err := c.UpdateBitableRecord(ctx, flowBase.AppToken, tableID, ledgerRowID,
+		map[string]any{header: val}); err != nil {
+		return fmt.Errorf("写流水行 %s 的「%s」: %w", ledgerRowID, header, err)
+	}
+	fmt.Printf("  ✓ 流水行 %s「关联发票任务」= %s\n", ledgerRowID, link.Serial)
+	return nil
+}
+
 // fillLedgerInvoiceTask 把一张发票收集单的单号写进它对应流水行的
 // 「🔗 关联发票任务」。dryRun 为真时只算不写。
 func fillLedgerInvoiceTask(ctx context.Context, cfg *config.Config, c *feishu.Client,

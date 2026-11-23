@@ -52,7 +52,10 @@ func (d *DB) UpsertFlowRegister(ctx context.Context, r FlowRegisterSync) error {
 		ON CONFLICT(instance_code) DO UPDATE SET
 			purchase_instance_code=excluded.purchase_instance_code,
 			ledger_record_id=excluded.ledger_record_id,
-			item_index=excluded.item_index,
+			-- ★ 2026-11-23：序号**永远不许被 0 覆盖**。
+			--   以前调用方漏传 ItemIndex（如"登记 applied"那次 upsert）会把已有序号刷成 0，
+			--   "一明细一发票单"的判据（item_index>0）从此不成立 → 登记完成后一张发票单都不建。
+			item_index=CASE WHEN excluded.item_index > 0 THEN excluded.item_index ELSE item_index END,
 			state=excluded.state,
 			last_error=excluded.last_error,
 			updated_at=excluded.updated_at`,
