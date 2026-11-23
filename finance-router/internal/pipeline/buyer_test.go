@@ -71,6 +71,9 @@ func TestPlanRowsBuyerMismatchRejects(t *testing.T) {
 	if rows[0].Reject == "" || !strings.Contains(rows[0].Reject, "买方") {
 		t.Errorf("购买方不符应标记 Reject，实际 Reject=%q Problem=%q", rows[0].Reject, rows[0].Problem)
 	}
+	if rows[0].Verdict != "存疑" {
+		t.Errorf("购买方不符时「核对结果」应为存疑（不自动退回时靠这一列提示人），实际 %q", rows[0].Verdict)
+	}
 
 	// 同一张票但抬头正确 → 不标记
 	evs[0].BuyerName = "合肥工业大学"
@@ -104,6 +107,9 @@ func TestPlanRowsMultiInvoiceReject(t *testing.T) {
 	rows := planRowsWith(cfg, inst)
 	if len(rows) != 2 || rows[0].Reject == "" || rows[1].Reject == "" {
 		t.Fatalf("生效后多张发票应都标 Reject，实际 %+v", rows)
+	}
+	if rows[0].Verdict != "存疑" || rows[1].Verdict != "存疑" {
+		t.Errorf("多张发票时「核对结果」应为存疑，实际 %q/%q", rows[0].Verdict, rows[1].Verdict)
 	}
 
 	// 生效时间在未来 → 不追溯

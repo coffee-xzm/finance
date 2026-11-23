@@ -271,12 +271,14 @@ type Review struct {
 	// 语义：**只有出错的行才需要人** —— 没察觉到错误就不打扰人。
 	AutoPassClean *bool `yaml:"auto_pass_clean"`
 
-	// AutoRejectBad: 核对结论属于**明确该退回**的那几类（缺件 / 重复 / 购买方不符 /
-	// 一张发票单里有多张发票）时，服务直接把审批**退回到发起人**（rollback 到 START），
-	// 让他补齐材料后在同一张单里重提。
+	// AutoRejectBad: 核对结论属于**明确有问题**的那几类（重复 / 购买方不符 /
+	// 一张发票单里有多张发票 / 未识别到发票）时，是否把审批**退回到发起人**
+	// （rollback 到 START）。
 	//
-	// ★ 2026-11-06 用户口径：除了「存疑」都直接退回；「存疑」（金额对不上、配不上组）
-	//   留给人（肖瑞帆）审批，服务什么都不做。
+	// ★ 2026-11-06 用户口径：除了「存疑」都直接退回；
+	// ★ 2026-11-23 用户改口：**不再自动退回**（默认 false）—— 退回会把待办从审批人
+	//   手里拿走、审批人就没法"通过/拒绝"，反而不方便操作。问题单一直挂着「审批中」，
+	//   表里照常写「核对结果/差异说明」，由审批人（肖瑞帆）决定。
 	AutoRejectBad *bool `yaml:"auto_reject_bad"`
 
 	// MultiInvoiceRejectSince 是「一张发票单只允许一张发票」的生效时间（RFC3339）。
@@ -295,10 +297,10 @@ func (r Review) AutoPass() bool {
 	return *r.AutoPassClean
 }
 
-// AutoReject 返回是否自动退回"明确该退回"的单（默认 true）。
+// AutoReject 返回是否自动退回"明确有问题"的单（默认 false，见 2026-11-23 口径）。
 func (r Review) AutoReject() bool {
 	if r.AutoRejectBad == nil {
-		return true
+		return false
 	}
 	return *r.AutoRejectBad
 }

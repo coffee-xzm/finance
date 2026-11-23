@@ -470,6 +470,11 @@ func planRowsWith(cfg *config.Config, inst store.SyncInstance) []plannedRow {
 			reason := fmt.Sprintf("一张发票单只允许一张发票，本单识别到 %d 张", n)
 			for i := range rows {
 				rows[i].Reject = reason
+				// 表里「核对结果」也要反映问题：不自动退回时（2026-11-23 起默认），
+				// 若还写「一致」，审批人只看表会以为没问题。
+				if rows[i].Verdict == "一致" || rows[i].Verdict == "" {
+					rows[i].Verdict = "存疑"
+				}
 				rows[i].Problem = joinProblem(rows[i].Problem, reason)
 				rows[i].Explain = explainRow(rows[i])
 			}
@@ -495,6 +500,10 @@ func applyBuyerCheck(cfg *config.Config, rows []plannedRow) []plannedRow {
 		rows[i].Problem = joinProblem(rows[i].Problem, problem)
 		if hard {
 			rows[i].Reject = problem
+			// 购买方不符 = 明确的问题：表里别显示「一致」（不自动退回时全靠这一列提示人）。
+			if rows[i].Verdict == "一致" || rows[i].Verdict == "" {
+				rows[i].Verdict = "存疑"
+			}
 		}
 		rows[i].Explain = explainRow(rows[i])
 	}
