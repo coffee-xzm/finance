@@ -14,6 +14,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -208,8 +209,13 @@ func RunArchive(opts ArchiveOptions) error {
 		}
 		fields := map[string]any{}
 		// 重新上传三张图（跨表不能复用 file_token）
-		if inst := textOfField(r.Fields[cfg.Field(config.BaseReview, "instance_no")]); inst != "" {
+		inst := textOfField(r.Fields[cfg.Field(config.BaseReview, "instance_no")])
+		if dryRun {
+			fmt.Printf("  [dry-run] %s 不真传附件\n", short(inst))
+		} else if inst != "" {
 			up := uploadImages(ctx, cfg, client, db, appToken, inst, fields)
+			// 本地/磁盘都没有、但核对表格子里有的图（表单兜底塞进去的）→ 从源行转存
+			up += copyMissingAttachmentsFromRow(ctx, cfg, client, srcID, appToken, r.Fields, fields)
 			if up == 0 {
 				noAttach++
 			}
@@ -270,16 +276,29 @@ func uploadImages(ctx context.Context, cfg *config.Config, c *feishu.Client, db 
 	appToken, instanceCode string, fields map[string]any) int {
 
 	var imgs []localImg
-
+	seen := map[string]bool{}
+	add := func(im localImg) {
+		// 按**磁盘文件名**判重：evidence 的 local_png 与目录扫描指向同一份文件，
+		// 不判重会把同一张图传两遍。
+		key := im.slot + "|" + filepath.Base(im.path)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		imgs = append(imgs, im)
+	}
 	if m, err := db.LocalImages(ctx, instanceCode); err == nil {
 		for slot, list := range m {
 			for _, x := range list {
-				imgs = append(imgs, localImg{slot, x.Filename, x.PNG})
+				add(localImg{slot, x.Filename, x.PNG})
 			}
 		}
 	}
-	if len(imgs) == 0 {
-		imgs = scanLocalImages(instanceCode)
+	// ★ 2026-11-26：磁盘兜底**总是**跑（以前只在本地区一张图都没有时才跑）。
+	//   原因：被判「重复」的单/票**不进 evidence**（sha 已存在），但图还在磁盘上；
+	//   只信证据会让归档缺发票/订单截图（实测 8139B906）。
+	for _, im := range scanLocalImages(instanceCode) {
+		add(im)
 	}
 
 	up := 0
@@ -419,6 +438,87 @@ func boolCell(raw json.RawMessage) bool {
 //
 // 为什么会有"缺附件"的行：归档时本地路径取不到（manifest 被覆盖 + local_png 是后加的列），
 // 于是复制了字段但没传图。图其实还在磁盘上，本函数把它们补回去。
+// copyMissingAttachmentsFromRow 把源（报销核对）行附件格**本地没有的图**转存进要写的字段：
+// 取临时链接 → 下载 → 重新上传（跨表不能复用 file_token）。
+//
+// 为什么需要（2026-11-26）：有些图只存在核对表的格子里、本地没有文件 ——
+// 典型是"表单兜底"塞进来的订单截图/发票（被判重复的单根本不进 evidence）。
+// 只按本地文件归档，整合表就会缺这几张图（实测 8139B906）。
+// missingAttachmentSlots 返回这些附件格里**没有图**的格子（纯函数，便于回归测试）。
+func missingAttachmentSlots(fields map[string]json.RawMessage, slots []string) []string {
+	var out []string
+	for _, k := range slots {
+		if k == "" {
+			continue
+		}
+		if len(attachmentTokens(fields[k])) == 0 {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// hasAttachments 判断"待写字段"里这一格是不是已经有附件（字段值是 []map[string]string）。
+func hasAttachments(v any) bool {
+	switch x := v.(type) {
+	case []map[string]string:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
+	}
+	return false
+}
+
+func copyMissingAttachmentsFromRow(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	srcTableID, dstAppToken string, srcFields map[string]json.RawMessage, fields map[string]any) int {
+	up := 0
+	for _, slot := range []string{
+		cfg.Field(config.BaseReview, "invoice_att"),
+		cfg.Field(config.BaseReview, "order_att"),
+		cfg.Field(config.BaseReview, "payment_att"),
+	} {
+		if slot == "" || hasAttachments(fields[slot]) {
+			continue // 这一格本地已经传上去了
+		}
+		atts, err := feishu.ParseAttachmentCell(srcFields[slot])
+		if err != nil || len(atts) == 0 {
+			continue
+		}
+		var toks []map[string]string
+		for i, a := range atts {
+			tmp := strings.TrimSpace(a.URL)
+			if tmp == "" && a.FileToken != "" {
+				urls, err := c.BatchGetTmpDownloadURL(ctx, []string{a.FileToken},
+					feishu.BitablePermExtra(srcTableID, 0, nil))
+				if err == nil && len(urls) > 0 {
+					tmp = urls[0].TmpDownloadURL
+				}
+			}
+			if tmp == "" {
+				continue
+			}
+			var buf bytes.Buffer
+			if _, err := c.DownloadTmpURL(ctx, tmp, &buf); err != nil {
+				continue
+			}
+			name := strings.TrimSpace(a.Name)
+			if name == "" {
+				name = fmt.Sprintf("附件-%d", i+1)
+			}
+			tok, err := c.UploadMedia(ctx, dstAppToken, "bitable_image", name, buf.Bytes())
+			if err != nil {
+				continue
+			}
+			toks = append(toks, map[string]string{"file_token": tok})
+		}
+		if len(toks) > 0 {
+			fields[slot] = toks
+			up += len(toks)
+		}
+	}
+	return up
+}
+
 func runRepair(ctx context.Context, cfg *config.Config, c *feishu.Client, db *store.DB,
 	appToken, dstID string, dryRun bool) error {
 
@@ -426,47 +526,59 @@ func runRepair(ctx context.Context, cfg *config.Config, c *feishu.Client, db *st
 	if err != nil {
 		return err
 	}
+	srcID := cfg.Table(config.BaseReview, "review")
+	slots := []string{
+		cfg.Field(config.BaseReview, "invoice_att"),
+		cfg.Field(config.BaseReview, "order_att"),
+		cfg.Field(config.BaseReview, "payment_att"),
+	}
+	srcRowHdr := cfg.Field(config.BaseReview, "source_row")
 	fmt.Printf("扫描整合表 %d 行，找缺附件的\n", len(recs))
 
-	fixed, skipped := 0, 0
+	fixed, skipped, failed := 0, 0, 0
 	for _, r := range recs {
 		inst := textOfField(r.Fields[cfg.Field(config.BaseReview, "instance_no")])
 		if inst == "" {
 			continue
 		}
-		has := 0
-		for _, k := range []string{
-			cfg.Field(config.BaseReview, "invoice_att"),
-			cfg.Field(config.BaseReview, "order_att"),
-			cfg.Field(config.BaseReview, "payment_att"),
-		} {
-			var arr []any
-			if json.Unmarshal(r.Fields[k], &arr) == nil {
-				has += len(arr)
-			}
-		}
-		if has > 0 {
+		// ★ 2026-11-26：按**每一格**判断（以前"只要有一张图就跳过"，
+		//   于是"发票/订单截图缺失、只有付款记录"的行永远补不上 —— 实测 8139B906）。
+		missing := missingAttachmentSlots(r.Fields, slots)
+		if len(missing) == 0 {
 			skipped++
 			continue
 		}
 		if dryRun {
-			fmt.Printf("  将补图: %s\n", short(inst))
+			fmt.Printf("  将补图: %s（缺 %v）\n", short(inst), missing)
 			fixed++
 			continue
 		}
-		fields := map[string]any{}
-		up := uploadImages(ctx, cfg, c, db, appToken, inst, fields)
-		if up == 0 {
-			fmt.Printf("  ⚠ %s 本地找不到图，跳过\n", short(inst))
+		tmp := map[string]any{}
+		up := uploadImages(ctx, cfg, c, db, appToken, inst, tmp)
+		// 本地没有文件、但源行（报销核对）格子里有图的 → 从源行转存
+		if src := textOfField(r.Fields[srcRowHdr]); src != "" && srcID != "" {
+			if rec, err := c.GetBitableRecord(ctx, appToken, srcID, src); err == nil {
+				up += copyMissingAttachmentsFromRow(ctx, cfg, c, srcID, appToken, rec.Fields, tmp)
+			}
+		}
+		upd := map[string]any{}
+		for _, k := range missing {
+			if v, ok := tmp[k]; ok && hasAttachments(v) {
+				upd[k] = v
+			}
+		}
+		if len(upd) == 0 {
+			fmt.Printf("  ⚠ %s 本地与源行都找不到这几格图，跳过: %v\n", short(inst), missing)
 			continue
 		}
-		if err := c.UpdateBitableRecord(ctx, appToken, dstID, r.RecordID, fields); err != nil {
+		if err := c.UpdateBitableRecord(ctx, appToken, dstID, r.RecordID, upd); err != nil {
+			failed++
 			fmt.Printf("  ✗ %s 更新失败: %v\n", short(inst), err)
 			continue
 		}
 		fixed++
-		fmt.Printf("  ✓ %s 已补 %d 张图\n", short(inst), up)
+		fmt.Printf("  ✓ %s 已补 %d 格 / %d 张图\n", short(inst), len(upd), up)
 	}
-	fmt.Printf("\n完成：补图 %d 行，跳过（已有图）%d 行\n", fixed, skipped)
+	fmt.Printf("\n完成：补图 %d 行，跳过（附件齐全）%d 行，失败 %d 行\n", fixed, skipped, failed)
 	return nil
 }

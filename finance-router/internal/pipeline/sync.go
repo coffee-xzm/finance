@@ -900,6 +900,10 @@ func buildRowFields(ctx context.Context, cfg *config.Config, c *feishu.Client, a
 		}
 		fillFromForm(R("order_att"), "订单截图")
 		fillFromForm(R("payment_att"), "付款记录")
+		// ★ 2026-11-26：重复单/被去重拦下的票**不进 evidence**（sha 已存在），
+		//   于是「发票」格一直空着——人看不到"重复的是哪张票"，归档也缺图。
+		//   单行实例同样从表单转存一次（只在这一格是空的时候补，不会重复挂）。
+		fillFromForm(R("invoice_att"), "发票")
 	}
 
 	// ── 核对结论 ──

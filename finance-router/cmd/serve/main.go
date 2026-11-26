@@ -1130,6 +1130,9 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		})
 	case "archive":
 		return pipeline.RunArchive(pipeline.ArchiveOptions{CfgPath: cfgPath, DryRun: dry})
+	case "archive-repair":
+		// 补图：给整合表里「发票/订单截图/付款记录」缺格的行补传（本地 + 核对表源行两路）。
+		return pipeline.RunArchive(pipeline.ArchiveOptions{CfgPath: cfgPath, DryRun: dry, Repair: true})
 	case "notify":
 		return pipeline.RunNotify(pipeline.NotifyOptions{CfgPath: cfgPath, DryRun: dry, MaxSend: 5})
 	case "sync-progress":
@@ -1188,6 +1191,6 @@ func runTask(task, cfgPath string, force, dry, apply bool, instance, to string) 
 		}
 		return pipeline.CascadeTask(cfgPath, instance)
 	default:
-		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | notify | purge-all | unsuppress | purchase-no | invoice-missing | audit-note | cascade | repair-images）", task)
+		return fmt.Errorf("未知任务 %q（可选：refresh-meta | regroup | sync | archive | archive-repair | notify | purge-all | unsuppress | purchase-no | invoice-missing | audit-note | cascade | repair-images）", task)
 	}
 }
