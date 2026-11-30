@@ -45,6 +45,30 @@ func usePerItemInvoice(ctx context.Context, cfg *config.Config, db *store.DB, pu
 	return !created.Before(since)
 }
 
+// usePerPurchaseRegister 判断某采购是否走"一采购一张流水登记单 + 直接开发票"口径
+// （2026-11-30 用户定，见 config flow_register.per_purchase_since）。
+//
+// 采购还没写入本地库（首次处理）时按"现在"算；已处理的按 purchase_sync.created_at
+// 判断 —— 在途的旧采购（早于生效时间）继续走旧口径，跑到一半不会被切成新口径。
+func usePerPurchaseRegister(ctx context.Context, cfg *config.Config, db *store.DB, purchaseCode string) bool {
+	since, ok := cfg.PerPurchaseRegisterSince()
+	if !ok {
+		return false
+	}
+	if db == nil || purchaseCode == "" {
+		return !time.Now().Before(since)
+	}
+	prev, found, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil || !found {
+		return !time.Now().Before(since)
+	}
+	created, err := time.Parse(time.RFC3339, prev.CreatedAt)
+	if err != nil {
+		return false // 留痕时间读不出来 → 保守走旧口径
+	}
+	return !created.Before(since)
+}
+
 // maybeCreateInvoices 是开票的统一入口：新采购按明细开，老采购按整单开。
 func maybeCreateInvoices(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, purchaseCode string) error {
@@ -54,10 +78,50 @@ func maybeCreateInvoices(ctx context.Context, cfg *config.Config, client *feishu
 // maybeCreateInvoicesWith 是带附加选项的版本（目前只有"拒绝后重开"用）。
 func maybeCreateInvoicesWith(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	db *store.DB, purchaseCode string, opts invoiceBuildOpts) error {
+	// ★ 2026-11-30 新口径：采购通过就开票、不等流水登记 → 补开/重开也直接按明细开。
+	if usePerPurchaseRegister(ctx, cfg, db, purchaseCode) {
+		return createDirectInvoicesForPurchase(ctx, cfg, client, db, purchaseCode, opts)
+	}
 	if usePerItemInvoice(ctx, cfg, db, purchaseCode) {
 		return maybeCreateInvoicesPerItem(ctx, cfg, client, db, purchaseCode, opts)
 	}
 	return maybeCreateInvoiceForPurchase(ctx, cfg, client, db, purchaseCode, opts)
+}
+
+// createDirectInvoicesForPurchase 给"直接开票"口径的采购补开/重开每个明细的发票单。
+//
+// 与旧口径的区别：不看流水登记状态（发票单在采购通过时就该有了），只按本地
+// purchase_sync 的流水行 + invoice_item 留痕判断"哪条明细还缺票"。
+func createDirectInvoicesForPurchase(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	db *store.DB, purchaseCode string, opts invoiceBuildOpts) error {
+
+	prev, ok, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil {
+		return err
+	}
+	if !ok || prev == nil {
+		return nil // 不是本服务写的采购，不掺和
+	}
+	if prev.DraftState == "voided" {
+		fmt.Printf("  ⊘ 采购 %s 已被级联作废 → 不再开票\n", short(purchaseCode))
+		return nil
+	}
+	inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect)
+	if !ok || inv.Code == "" {
+		return fmt.Errorf("配置里没有 role=invoice_collect 的审批")
+	}
+	det, _, err := client.GetInstanceDetail(ctx, purchaseCode)
+	if err != nil {
+		return fmt.Errorf("读采购实例 %s: %w", short(purchaseCode), err)
+	}
+	info, err := parsePurchase(det)
+	if err != nil {
+		return err
+	}
+	deptByName, _ := loadDepts(ctx, client, db, cfg)
+	// 「是否走流动资金」= 是 → 发票单「资金来源」预填流动资金（用户 2026-11-30 口径）。
+	return createItemInvoicesNoRegister(ctx, cfg, client, db, deptByName, info,
+		prev.LedgerRecordIDs, "是", opts)
 }
 
 // RecreateInvoiceAfterReject 审批人**拒绝**一张发票单后的自动补位：
@@ -270,10 +334,17 @@ func maybeCreateInvoicesPerItem(ctx context.Context, cfg *config.Config, client 
 	return errors.Join(errs...)
 }
 
-// createItemInvoicesNoRegister 给没有流水登记单的新采购（登记人未配置或 disabled），
-// 每个明细各代建一张发票单。没有登记单，所以没有转账截图，金额来源留空。
+// createItemInvoicesNoRegister 不依赖流水登记，直接为每个明细各代建一张发票单。
+//
+// 两条路都会走到这里：
+//   - flow_register.mode=off（没有流水登记这一步）；
+//   - 2026-11-30 新口径：采购通过就开票（流水登记只有一张、且不挡住开票）。
+//
+// capital 是「是否走流动资金」：传「是」→ 发票单「资金来源」预填流动资金
+// （用户 2026-11-30：一律走流动资金）；空串 = 不预填。没有转账截图（付款记录不填）。
 func createItemInvoicesNoRegister(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	db *store.DB, deptByName map[string]string, info *purchaseInfo, ledgerIDs []string) error {
+	db *store.DB, deptByName map[string]string, info *purchaseInfo, ledgerIDs []string,
+	capital string, opts invoiceBuildOpts) error {
 
 	inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect)
 	if !ok || inv.Code == "" {
@@ -295,7 +366,8 @@ func createItemInvoicesNoRegister(ctx context.Context, cfg *config.Config, clien
 			LedgerRecordID:       ledgerRecordIDAt(ledgerIDs, i),
 			ItemIndex:            idx,
 		}
-		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg, "", "", nil, invoiceBuildOpts{}); err != nil {
+		if err := createItemInvoiceWith(ctx, cfg, client, db, deptByName, inv.Code, info, reg,
+			"", capital, nil, opts); err != nil {
 			errs = append(errs, fmt.Errorf("明细 %d: %w", idx, err))
 		}
 	}
@@ -436,6 +508,21 @@ func BackfillMissingInvoices(ctx context.Context, opts MissingInvoiceOptions) er
 			continue // 作废的、老口径已开过票的，跳过
 		}
 		checked++
+		// ★ 2026-11-30 直接开票口径：不依赖流水登记状态，按明细幂等补开。
+		if usePerPurchaseRegister(ctx, cfg, db, code) {
+			if opts.DryRun {
+				fmt.Printf("  · %s：直接开票口径 → 对每个明细幂等补开（dry-run）\n", short(code))
+				ready++
+				continue
+			}
+			if err := maybeCreateInvoices(ctx, cfg, client, db, code); err != nil {
+				fmt.Printf("  ✗ %s 补开票失败: %v\n", short(code), err)
+				failed++
+				continue
+			}
+			ready++
+			continue
+		}
 		regs, rerr := db.FlowRegistersOfPurchase(ctx, code)
 		if rerr != nil {
 			fmt.Printf("  ✗ %s 读登记留痕失败: %v\n", short(code), rerr)

@@ -242,37 +242,37 @@ func TestRenderBackfillFormAttachments(t *testing.T) {
 	cfg := backfillCfg()
 	ctrl := func(k string) string { return cfg.Control(config.RoleInvoiceCollect, k) }
 
-	// ① 表格里有截图但转存全失败 → 不写控件，理由保留
+	// ① 2026-11-30 起发票审批单没有「付款记录」控件：即使有截图也不写它。
 	form, _, notes := renderBackfillForm(cfg, nil, backfillFormInput{
 		BuyerUserID: "u1", Group: "视觉组", Note: "x | y ×1",
-		WithAttachments: true, RawScreenshotCount: 2,
+		WithAttachments: true, RawScreenshotCount: 2, PayCodes: []string{"code1"},
 		TransferNotes: []string{"付款记录：第 1 张下载失败（boom）"},
 	}, nil)
 	for _, f := range form {
 		if f["id"] == ctrl("payment_att") {
-			t.Error("转存失败时不应写「付款记录」控件")
+			t.Error("发票审批单已删「付款记录」控件，不应再写它")
 		}
 	}
 	if !strings.Contains(strings.Join(notes, "\n"), "下载失败") {
 		t.Errorf("转存失败理由被吞了: %v", notes)
 	}
 
-	// ② 转存成功 → 写 attachmentV2
+	// ② 发票附件转存成功 → 写 attachmentV2
 	form2, prefilled2, _ := renderBackfillForm(cfg, nil, backfillFormInput{
 		BuyerUserID: "u1", Group: "视觉组", Note: "x | y ×1",
-		WithAttachments: true, PayCodes: []string{"code1"}, RawScreenshotCount: 1,
+		WithAttachments: true, InvoiceCodes: []string{"inv1"}, RawInvoiceCount: 1,
 	}, nil)
 	var found bool
 	for _, f := range form2 {
-		if f["id"] == ctrl("payment_att") {
+		if f["id"] == ctrl("invoice_att") {
 			found = true
-			if v, _ := f["value"].([]string); len(v) != 1 || v[0] != "code1" {
-				t.Errorf("付款记录 value = %v", f["value"])
-			}
+		}
+		if f["id"] == ctrl("payment_att") {
+			t.Error("不应该写「付款记录」控件")
 		}
 	}
 	if !found {
-		t.Errorf("转存成功时应写「付款记录」控件：%v / %v", form2, prefilled2)
+		t.Errorf("发票转存成功时应写「发票」控件：%v / %v", form2, prefilled2)
 	}
 
 	// ③ 没加 -attachments 且表格里确实有附件 → 提示一句

@@ -54,8 +54,8 @@ type InvoiceBackfillOptions struct {
 	IncludeDone bool
 	// ProgressDone 是"已完成"的选项文案（默认由 BackfillInvoices 填 rules.invoice_progress_done）。
 	ProgressDone string
-	// WithAttachments 为真时把表格附件（🔗 付款/收款截图 → 付款记录，
-	// 🔗 关联发票任务 → 发票）转存进表单。要逐张"下载→上传到审批系统"。
+	// WithAttachments 为真时把表格附件（🔗 关联发票任务 → 发票）转存进表单。
+	// 要逐张"下载→上传到审批系统"。付款截图不再转存（发票审批单已删除付款记录控件）。
 	WithAttachments bool
 	// SubmitAs 覆盖提交人 user_id（默认用该行「关联人」换出来的 user_id）。
 	SubmitAs string
@@ -255,7 +255,7 @@ func BackfillInvoices(ctx context.Context, opts InvoiceBackfillOptions) error {
 		item.Applink = buildApprovalApplink(cfg, code)
 		// 退回到发起人 → 让人能在同一实例里补齐附件再提交
 		// （实例状态仍是「审批中」，待办里出现「提交」任务；不是「已撤回」）
-		if err := rollbackToStart(ctx, client, code, "请补充发票 / 订单截图 / 付款记录后提交"); err != nil {
+		if err := rollbackToStart(ctx, client, code, "请补充发票 / 订单截图后提交"); err != nil {
 			item.Action, item.Reason = "created", "建单成功但退回失败："+err.Error()
 			report = append(report, item)
 			created++
@@ -378,8 +378,10 @@ type backfillFormInput struct {
 //	名称         ← 🔗 备注 里的"品名"部分 + purchase_to_invoice.name_suffix
 //	资金来源     ← 金额来源（rules.fund_source_map）
 //	物资种类     ← 🔗 科目 / 去向（rules.material_type_map）
-//	付款记录     ← 🔗 付款/收款截图（-attachments 时转存）
 //	发票         ← 🔗 关联发票任务（-attachments 时转存）
+//
+// ★ 2026-11-30：发票审批单已删除「付款记录」控件 → 不再转存/预填付款截图
+//   （写已删除的控件会让建单失败）。付款凭证只留在收支表「🔗 付款/收款截图」。
 //
 // 表格里没有对应来源的控件（订单截图 / 是否为支付宝付款）一律不写。
 func buildBackfillForm(ctx context.Context, cfg *config.Config, client *feishu.Client,
@@ -420,12 +422,10 @@ func buildBackfillForm(ctx context.Context, cfg *config.Config, client *feishu.C
 
 	// ── 附件转存（网络动作；失败只记说明，不中断）──
 	if opts.WithAttachments {
-		payCodes, payNotes, _ := transferBitableAttachments(ctx, client,
-			ledgerTableID(cfg), r.Screenshots, "付款记录")
 		invCodes, invNotes, _ := transferBitableAttachments(ctx, client,
 			ledgerTableID(cfg), r.InvoiceTask, "发票")
-		in.PayCodes, in.InvoiceCodes = payCodes, invCodes
-		in.TransferNotes = append(append([]string{}, payNotes...), invNotes...)
+		in.InvoiceCodes = invCodes
+		in.TransferNotes = append(in.TransferNotes, invNotes...)
 	}
 
 	form, prefilled, notPrefilled = renderBackfillForm(cfg, deptByName, in, notPrefilled)
@@ -509,16 +509,8 @@ func renderBackfillForm(cfg *config.Config, deptByName map[string]string,
 		}
 	}
 
-	// 附件：付款记录 / 发票
+	// 附件：只预填「发票」。★ 2026-11-30 起发票审批单没有「付款记录」控件了。
 	if in.WithAttachments {
-		if id := cfg.Control(role, "payment_att"); id != "" {
-			if len(in.PayCodes) > 0 {
-				form = append(form, map[string]any{"id": id, "type": "attachmentV2", "value": in.PayCodes})
-				prefilled = append(prefilled, fmt.Sprintf("付款记录 = %d 张（🔗 付款/收款截图）", len(in.PayCodes)))
-			} else if in.RawScreenshotCount == 0 {
-				notes = append(notes, "付款记录：流水行没有「🔗 付款/收款截图」")
-			}
-		}
 		if id := cfg.Control(role, "invoice_att"); id != "" {
 			if len(in.InvoiceCodes) > 0 {
 				form = append(form, map[string]any{"id": id, "type": "attachmentV2", "value": in.InvoiceCodes})

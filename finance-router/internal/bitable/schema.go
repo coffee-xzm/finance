@@ -305,6 +305,10 @@ func LedgerTable() Table {
 		{Name: "金额去向", Type: TypeSingleSelect,
 			Options: []string{"指导老师还款", "个人垫付还款", "物资购买", "差旅垫付"},
 			Note:    "2026-09-21 新增：对齐登记表单的「金额去向」控件", SourceOfTruth: "form"},
+		{Name: "是否走流动资金", Type: TypeSingleSelect,
+			Options: []string{"是", "否"},
+			Note: "2026-11-30 新增：采购通过时默认写「是」（一律走流动资金）；" +
+				"流水登记单通过后按登记表单的「是否走流动资金」覆盖", SourceOfTruth: "form"},
 		{Name: "27 - 流动资金采购审批", Type: TypeSingleLink,
 			Note: "单向关联到采购镜像表（写 record_id 数组）", SourceOfTruth: "local"},
 	}

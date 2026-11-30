@@ -178,6 +178,32 @@ type FlowRegister struct {
 	//                  提交即通过后系统按备注/金额匹配到流水行并覆盖。
 	//   off          = 不做流水登记这一步（等于旧流程）
 	Mode string `yaml:"mode"`
+
+	// PerPurchaseSince 是"一采购一张流水登记单"口径的生效时间（RFC3339）。
+	//
+	// 用户 2026-11-30 口径：采购通过后**直接**给提交人开发票单（每条明细一张），
+	// 流水登记改成**一笔采购一张**，登记单金额 = 该采购所有明细金额之和；登记单通过后
+	// 把共有信息（是否走流动资金 / 金额去向 / 转账截图 / 转账日期）回写到这笔采购的
+	// **所有**流水行，但**不覆盖各行自己的金额**（一行 = 一条明细）。
+	//
+	// 只有 purchase_sync.created_at 不早于它的采购才走新口径；更早的采购（含在途的
+	// 待填登记单）继续按"每条明细一张登记单、登记完成后开票"的旧口径跑完。
+	// 空串 = 关闭新口径（全部按旧口径）。
+	PerPurchaseSince string `yaml:"per_purchase_since"`
+}
+
+// PerPurchaseRegisterSince 返回"一采购一张流水登记单"的生效时间点。
+// 未配置或格式不对返回 (zero,false)。
+func (c *Config) PerPurchaseRegisterSince() (time.Time, bool) {
+	s := strings.TrimSpace(c.FlowRegister.PerPurchaseSince)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // RegisterUserID 返回登记人 user_id（未配置则空）。

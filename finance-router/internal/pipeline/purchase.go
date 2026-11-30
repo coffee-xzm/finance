@@ -141,10 +141,18 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	if err != nil {
 		return err
 	}
+	// ★ 2026-11-30 新口径：采购通过 → 直接为每个明细开发票单；流水登记只有一张（合计金额）。
+	//   判据按 purchase_sync.created_at（与 per_item_since 同法）：在途旧采购继续走旧口径。
+	direct := usePerPurchaseRegister(ctx, cfg, db, info.InstanceCode)
+	if direct {
+		fmt.Printf("  口径 = 直接开票（每条明细一张）+ 一采购一张流水登记（金额=明细合计）\n")
+	}
 	// 新口径（一明细一发票单）：每个明细都已经有待提交的发票单 → 整单已处理过，跳过。
+	// 例外：上次处理失败（failed/blocked）要重跑，不能被"发票单都建好了"挡住（登记单可能还没建）。
 	if !opts.Force && usePerItemInvoice(ctx, cfg, db, info.InstanceCode) &&
-		itemInvoicesAllAwaiting(ctx, db, info.InstanceCode, len(info.Items)) {
-		fmt.Printf("  = 采购 %s 的每个明细都已有待提交的发票单，跳过\n", short(opts.Instance))
+		itemInvoicesAllAwaiting(ctx, db, info.InstanceCode, len(info.Items)) &&
+		!purchaseNeedsRetry(ctx, db, info.InstanceCode) {
+		fmt.Printf("  = 采购 %s 的每个明细都已有待提交的发票单，跳过\n", short(info.InstanceCode))
 		return nil
 	}
 	status := strings.ToUpper(strings.TrimSpace(detail.Status))
@@ -233,6 +241,10 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 	} else {
 		for i, it := range info.Items {
 			fields := buildLedgerFields(cfg, info, it, applink, mirrorID, finishMS)
+			if direct {
+				// 直接开票口径：先把两项确定信息填上（登记单通过后按登记数据覆盖）。
+				applyDirectLedgerDefaults(cfg, fields)
+			}
 			if opts.DryRun {
 				b, _ := json.Marshal(fields)
 				fmt.Printf("  [dry-run] 流水行 %d: %s\n", i+1, trunc(string(b), 300))
@@ -342,6 +354,111 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 		fmt.Printf("  流水登记模式 = %s（%s）\n", mode, modeWhy)
 	}
 	switch {
+	case direct:
+		// ── 2026-11-30 新口径 ──
+		// ① 发票单：采购通过就为每个明细各建一张（用户要求"直接创建"，不等流水登记）。
+		//    付款记录不填（该控件已从发票审批单删除）。
+		if opts.DryRun {
+			fmt.Printf("  [dry-run] 将为 %d 条明细各代建发票单（直接开票，不等流水登记）\n", len(info.Items))
+		} else if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); !ok || inv.Code == "" {
+			fmt.Printf("  ⚠ 配置里没有 role=invoice_collect 的审批 → 跳过开票\n")
+		} else if err := createItemInvoicesNoRegister(ctx, cfg, client, db, deptByName, info,
+			ledgerIDs, "是", invoiceBuildOpts{}); err != nil {
+			_ = db.UpsertPurchase(ctx, store.PurchaseSync{
+				PurchaseInstanceCode: info.InstanceCode, ApprovalCode: info.ApprovalCode,
+				ApplicantUserID: info.ApplicantID, PurchaseStatus: status,
+				ProjectGroup: info.ProjectGroup, MirrorRecordID: mirrorID,
+				LedgerRecordIDs: ledgerIDs, RequestRecordIDs: requestIDs,
+				DraftState: "failed", LastError: err.Error(),
+			})
+			return fmt.Errorf("代建明细发票单失败（流水已写 %d 行）：%w", len(ledgerIDs), err)
+		}
+
+		// ② 这一笔采购只建**一张**流水登记单：金额 = 所有明细之和。
+		//    重跑时先从本地 flow_register 找回上次建的那张（保证不会重复建单）。
+		regCode := ""
+		if regs, rerr := db.FlowRegistersOfPurchase(ctx, info.InstanceCode); rerr == nil {
+			for _, r := range regs {
+				if r.ItemIndex <= 0 && r.InstanceCode != "" {
+					regCode = r.InstanceCode
+					break
+				}
+			}
+		}
+		total := purchaseRegisterTotal(info)
+		switch {
+		case regCode != "":
+			fmt.Printf("  = 整采购流水登记单已代建过（%s，合计 %.2f），跳过\n", short(regCode), total)
+		case opts.DryRun:
+			form, _ := buildPurchaseRegisterForm(cfg, info, total, info.FinishTimeMS)
+			b, _ := json.Marshal(form)
+			fmt.Printf("  [dry-run] 流水登记单（整采购 1 张，登记人=%s，合计 %.2f）: %s\n",
+				cfg.RegisterUserID(), total, trunc(string(b), 320))
+		case registerAppr.Code == "" || cfg.RegisterUserID() == "":
+			fmt.Printf("  ⚠ 没配流水登记审批/登记人 → 跳过流水登记（发票单已发）\n")
+		default:
+			code, derr := createPurchaseRegisterDraft(ctx, cfg, client, registerAppr.Code,
+				info, total, info.FinishTimeMS, info.InstanceCode+"-ALL")
+			if code == "" {
+				_ = db.UpsertPurchase(ctx, store.PurchaseSync{
+					PurchaseInstanceCode: info.InstanceCode, ApprovalCode: info.ApprovalCode,
+					ApplicantUserID: info.ApplicantID, PurchaseStatus: status,
+					ProjectGroup: info.ProjectGroup, MirrorRecordID: mirrorID,
+					LedgerRecordIDs: ledgerIDs, RequestRecordIDs: requestIDs,
+					DraftState: "failed", LastError: derr.Error(),
+				})
+				return fmt.Errorf("代建流水登记单失败（发票单已发、流水已写 %d 行）：%w",
+					len(ledgerIDs), derr)
+			}
+			regCode = code
+			state, lastErr := store.FlowRegisterAwaiting, ""
+			if derr != nil {
+				state, lastErr = store.FlowRegisterBlocked, derr.Error()
+			}
+			if uerr := db.UpsertFlowRegister(ctx, store.FlowRegisterSync{
+				InstanceCode:         code,
+				PurchaseInstanceCode: info.InstanceCode,
+				LedgerRecordID:       "",
+				ItemIndex:            0,
+				State:                state,
+				LastError:            lastErr,
+			}); uerr != nil {
+				fmt.Printf("  ⚠ 流水登记单本地留痕失败（不影响流程）: %v\n", uerr)
+			}
+			if derr != nil {
+				fmt.Printf("  ⚠ 流水登记单 %s 建出来了，但退回失败: %v\n", short(code), derr)
+				_ = db.UpsertPurchase(ctx, store.PurchaseSync{
+					PurchaseInstanceCode: info.InstanceCode, ApprovalCode: info.ApprovalCode,
+					ApplicantUserID: info.ApplicantID, PurchaseStatus: status,
+					ProjectGroup: info.ProjectGroup, MirrorRecordID: mirrorID,
+					LedgerRecordIDs: ledgerIDs, RequestRecordIDs: requestIDs,
+					FlowRegisterCodes: []string{code},
+					DraftState:        "blocked", LastError: derr.Error(),
+				})
+				return fmt.Errorf("流水登记单 %s 建出来了但退回失败（需人工退回）: %w", short(code), derr)
+			}
+			if nerr := notifyPurchaseRegistrant(ctx, cfg, client, info, code, total); nerr != nil {
+				fmt.Printf("  ⚠ 通知登记人失败（不影响流水）: %v\n", nerr)
+			}
+			fmt.Printf("  ✓ 流水登记单 %s（整采购 1 张，合计 %.2f，已退回发起）\n", short(code), total)
+		}
+
+		// ③ 该采购**所有**流水行的「流水审批ID」都指向这张登记单（回写时按采购找全部行）。
+		if regCode != "" && !opts.DryRun {
+			if fid := cfg.Field("ledger", "flow_id"); fid != "" {
+				for _, lid := range ledgerIDs {
+					if uerr := client.UpdateBitableRecord(ctx, flowBase.AppToken, flowApp, lid,
+						map[string]any{fid: map[string]string{
+							"link": buildApprovalApplink(cfg, regCode), "text": "查看流水登记"}}); uerr != nil {
+						fmt.Printf("  ⚠ 流水行 %s 的「流水审批ID」写入失败（不影响登记）: %v\n", lid, uerr)
+					}
+				}
+			}
+		}
+		if regCode != "" {
+			registerCodes = make([]string, len(info.Items))
+			registerCodes[0] = regCode
+		}
 	case useRegister && mode == "notify":
 		// 只发私信：登记人自己开单，提交即通过 → 事件回来时按备注/金额匹配流水行
 		if opts.DryRun {
@@ -476,7 +593,8 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 			// 新口径：没有登记单，每个明细直接各开一张（无转账截图）。
 			if opts.DryRun {
 				fmt.Printf("  [dry-run] 将为 %d 条明细各代建发票单（提交人=%s）\n", len(info.Items), info.ApplicantID)
-			} else if err := createItemInvoicesNoRegister(ctx, cfg, client, db, deptByName, info, ledgerIDs); err != nil {
+			} else if err := createItemInvoicesNoRegister(ctx, cfg, client, db, deptByName, info,
+				ledgerIDs, "", invoiceBuildOpts{}); err != nil {
 				return fmt.Errorf("代建明细发票单失败（流水已写 %d 行）: %w", len(ledgerIDs), err)
 			}
 		} else if inv, ok := cfg.ApprovalByRole(config.RoleInvoiceCollect); ok && inv.Code != "" {
@@ -545,6 +663,32 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 
 // draftStateFor 决定本地记录的 draft_state —— 它同时是补漏扫描的幂等锚点，
 // 所以口径要说清：failed = 可以自动重试；其余 = 已处理过（别重复动作）。
+// purchaseNeedsRetry 表示上一次处理**没收尾**（建单失败/退回失败），
+// 即使发票单都建出来了也要允许重跑——否则流水登记单可能永远补不出来。
+func purchaseNeedsRetry(ctx context.Context, db *store.DB, purchaseCode string) bool {
+	prev, ok, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil || !ok || prev == nil {
+		return false
+	}
+	return prev.DraftState == "failed" || prev.DraftState == "blocked"
+}
+
+// applyDirectLedgerDefaults 在"直接开票"口径下先给流水行填两项确定的信息
+// （用户 2026-11-30：一律走流动资金、金额去向=物资购买）：
+//
+//	是否走流动资金 = 是
+//	金额去向       = 物资购买
+//
+// 流水登记单通过后会按登记数据覆盖（见 ledgerSharedFields）；登记单一直没填也不影响记账。
+func applyDirectLedgerDefaults(cfg *config.Config, f map[string]any) {
+	if v := cfg.Field("ledger", "working_capital"); v != "" {
+		f[v] = "是"
+	}
+	if v := cfg.Field("ledger", "amount_dest"); v != "" {
+		f[v] = "物资购买"
+	}
+}
+
 func draftStateFor(mode, invoiceCode, notifyErr string) string {
 	if mode == "notify" {
 		if notifyErr != "" {
@@ -1097,6 +1241,10 @@ func ResyncPurchaseLedger(ctx context.Context, cfg *config.Config, instanceCode 
 			item = info.Items[i]
 		}
 		desired := buildLedgerFields(cfg, info, item, applink, rec.MirrorRecordID, info.FinishTimeMS)
+		if usePerPurchaseRegister(ctx, cfg, db, instanceCode) {
+			// 直接开票口径：补空时也把两项默认值补上（只填空，不会覆盖登记单回写过的值）。
+			applyDirectLedgerDefaults(cfg, desired)
+		}
 		old, ok := byID[recID]
 		if !ok {
 			fmt.Printf("  ⚠ 找不到流水行 %s，跳过\n", recID)
@@ -1196,7 +1344,7 @@ func createInvoiceDraftWithKey(ctx context.Context, cfg *config.Config, client *
 		return newCode, fmt.Errorf("建单成功但没有 PENDING 任务可退回（需人工处理）")
 	}
 	if err := client.SpecifiedRollback(ctx, task.UserID, task.ID, []string{"START"},
-		"请补充发票 / 订单截图 / 付款记录后提交"); err != nil {
+		"请补充发票 / 订单截图后提交"); err != nil {
 		return newCode, fmt.Errorf("建单成功但退回失败（需人工退回）: %w", err)
 	}
 	return newCode, nil
@@ -1213,6 +1361,9 @@ func createInvoiceDraftWithKey(ctx context.Context, cfg *config.Config, client *
 //	                   "这张发票单是哪笔采购带出来的"，如「测试-采购审批」）
 //	物资种类       = 采购审批的「采购类别」经 rules.purchase_category_map 映射
 //	资金来源       = 流水登记单的「金额来源」经 rules.fund_source_map 映射
+//
+// ★ 2026-11-30：发票审批单已删除「付款记录」控件 → 这里不再预填任何付款截图
+//   （写已删除的控件会让建单失败；付款凭证只留在收支表的「🔗 付款/收款截图」）。
 //
 // ★ 2026-10-16：后两项线上代建**一直没预填**（只有批量补开脚本 cmd/invoice-backfill
 // 会填）→ 12 张代建单在「报销核对」里「物资种类」空着（本人提交前它就是空的）。
@@ -1239,11 +1390,9 @@ func buildInvoiceForm(cfg *config.Config, info *purchaseInfo,
 				info.ProjectGroup, deptName))
 		}
 	}
-	if id := cfg.Control(config.RoleInvoiceCollect, "payment_att"); id != "" && len(payTokens) > 0 {
-		// 「付款记录」= 流水登记里的转账截图（已上传审批系统换到的 file code）
-		form = append(form, map[string]any{"id": id, "type": "attachmentV2", "value": payTokens})
-		notes = append(notes, fmt.Sprintf("付款记录 = %d 张转账截图", len(payTokens)))
-	}
+	// ★ 2026-11-30 用户口径：发票审批单不再有「付款记录」控件（已从表单删除），
+	//   所以这里**不再预填付款截图**；旧口径带过来的转账截图也别写（写已删除的控件
+	//   会让整张单创建失败 1390001）。付款凭证只留在收支表的「🔗 付款/收款截图」。
 	if id := cfg.Control(config.RoleInvoiceCollect, "material_type"); id != "" {
 		// 判不出（如「采购类别=其他」、老实例没读到类别）就留空 —— 宁留空不猜。
 		text := cfg.Dict.Rules.PurchaseCategoryMap[info.Category]
@@ -1341,14 +1490,14 @@ func notifyApplicant(ctx context.Context, cfg *config.Config, client *feishu.Cli
 		intro = fmt.Sprintf("【发票收集】采购审批「%s」的发票单已重新创建。\n%s", info.ProjectName, note)
 	}
 	text := fmt.Sprintf("%s\n"+
-		"请补充发票 / 订单截图 / 付款记录后提交：\n%s\n\n"+
+		"请补充发票 / 订单截图后提交（不用填付款记录）：\n%s\n\n"+
 		"⚠ 这张单在飞书里**显示「审批中」是正常的**（它是「退回发起人待重提」，不是等审批人）。\n"+
 		"填法：飞书 →「待办」→ 找到这张「27发票收集」→ 点开 → 补附件 → 点**「提交」**。\n"+
 		"不要用「再次提交」：那会**另开一张新单**，原单会一直挂着（同一笔发票会被记两次）。",
 		intro, link)
 	return sendWithAdminFallback(ctx, cfg, client, info.ApplicantID, text,
 		fmt.Sprintf("采购「%s」已通过并已代建发票单，请手动提醒他：在飞书「待办」里点开这张单、补齐"+
-			"发票/订单截图/付款记录后点「提交」（不要再开一张新单）：\n%s",
+			"发票/订单截图后点「提交」（不用填付款记录、不要再开一张新单）：\n%s",
 			info.ProjectName, link))
 }
 

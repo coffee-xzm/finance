@@ -262,13 +262,21 @@ func createFlowRegisterDraft(ctx context.Context, cfg *config.Config, client *fe
 	registerCode string, info *purchaseInfo, it purchaseItem, idx int, finishMS int64,
 	uuid string) (string, error) {
 
-	userID := cfg.RegisterUserID()
-	if userID == "" {
-		return "", fmt.Errorf("config 缺 flow_register.user_id（流水登记人）")
-	}
 	form, notes := buildFlowRegisterForm(cfg, info, it, finishMS)
 	for _, n := range notes {
 		fmt.Printf("  预填 %s\n", n)
+	}
+	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid,
+		"请核对/补齐流水信息（转账日期、金额、截图、金额来源/去向）后提交")
+}
+
+// createRegisterDraft 是"建登记单 + 退回到发起人"的公共部分（逐明细 / 整采购两种口径共用）。
+func createRegisterDraft(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	registerCode string, form []map[string]any, uuid, rollbackNote string) (string, error) {
+
+	userID := cfg.RegisterUserID()
+	if userID == "" {
+		return "", fmt.Errorf("config 缺 flow_register.user_id（流水登记人）")
 	}
 	req := feishu.CreateInstanceRequest{
 		ApprovalCode:  registerCode,
@@ -317,7 +325,7 @@ func createFlowRegisterDraft(ctx context.Context, cfg *config.Config, client *fe
 			det.Status)
 	}
 	if err := client.SpecifiedRollback(ctx, task.UserID, task.ID, []string{"START"},
-		"请核对/补齐流水信息（转账日期、金额、截图、金额来源/去向）后提交"); err != nil {
+		rollbackNote); err != nil {
 		return newCode, fmt.Errorf("建单成功但退回失败（需人工退回）: %w", err)
 	}
 	return newCode, nil
@@ -363,6 +371,129 @@ func buildRegisterDraftNotice(cfg *config.Config, info *purchaseInfo, codes []st
 	b.WriteString("补：转账日期 / 转账截图 / 金额来源 / 金额去向。提交后在审批里通过 → " +
 		"系统按登记数据覆盖「27 - 收支表」对应行，全部明细登记完后自动开「27发票收集」。\n")
 	b.WriteString("提示：这些单在飞书里显示「审批中」是正常的（= 退回发起人待重提）。" +
+		"请在飞书「待办」里点开 → 补内容 → 点「提交」；别点「再次提交」（那会另开一张新单）。")
+	return b.String()
+}
+
+// ── 2026-11-30 新口径：一笔采购只建一张流水登记单 ──
+//
+// 用户口径：「一个采购审批单创建一个流水审批，一个流水审批的金额等是采购审批中
+// 所有明细的总和」。这张单据通过后**不覆盖**各行自己的金额（一行 = 一条明细），
+// 只把共有信息（是否走流动资金 / 金额去向 / 转账截图 / 转账日期 / 金额来源）
+// 回写到该采购的全部流水行，见 RunFlowRegister 的 per-purchase 分支。
+
+// purchaseRegisterTotal 返回一笔采购所有明细金额之和（= 这张登记单的「支出金额」）。
+func purchaseRegisterTotal(info *purchaseInfo) float64 {
+	total := 0.0
+	for _, it := range info.Items {
+		total += ledgerAmount(it)
+	}
+	return total
+}
+
+// purchaseRegisterNote 是整采购登记单的「备注」：项目名 + 明细条数/合计金额。
+// 不含逐明细品名（明细名在各行流水自己的「🔗 备注」里）。
+func purchaseRegisterNote(info *purchaseInfo, total float64) string {
+	name := strings.TrimSpace(info.ProjectName)
+	body := fmt.Sprintf("%d 项明细，合计 %.2f 元", len(info.Items), total)
+	if name == "" {
+		return body
+	}
+	return name + "（" + body + "）"
+}
+
+// buildPurchaseRegisterForm 组装"整采购一张"的「27-流水登记」预填表单（纯函数）。
+//
+// 预填的是确定的部分：类型=支出、支出金额=所有明细之和、备注=项目名（N 项明细，
+// 合计 X 元）；转账日期只在**当天**预填（该表单对过去的日期报 out of range，
+// 见 buildFlowRegisterForm 的注释）。「是否走流动资金 / 金额去向 / 转账截图」是
+// 登记人的判断，不预填（错填比留空更容易误导）。
+func buildPurchaseRegisterForm(cfg *config.Config, info *purchaseInfo, total float64,
+	finishMS int64) (form []map[string]any, notes []string) {
+
+	form = []map[string]any{}
+	ctrl := func(k string) string { return cfg.Control(config.RoleLedgerRegister, k) }
+
+	if id := ctrl("kind"); id != "" {
+		if v := cfg.OptionValue(config.RoleLedgerRegister, "类型", "支出"); v != "" {
+			form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
+			notes = append(notes, "类型 = 支出")
+		}
+	}
+	if id := ctrl("expense_amount"); id != "" && total != 0 {
+		form = append(form, map[string]any{"id": id, "type": "amount", "value": total, "currency": "CNY"})
+		notes = append(notes, fmt.Sprintf("支出金额 = %.2f（%d 项明细合计）", total, len(info.Items)))
+	}
+	if id := ctrl("date"); id != "" && finishMS > 0 {
+		t := time.UnixMilli(finishMS)
+		if sameDay(t, time.Now()) {
+			form = append(form, map[string]any{"id": id, "type": "date", "value": t.Format(time.RFC3339)})
+			notes = append(notes, "转账日期 = "+t.Format("2006-01-02"))
+		} else {
+			notes = append(notes, fmt.Sprintf("转账日期留空（采购完成于 %s，不是今天；表单对过去的日期报 out of range）",
+				t.Format("2006-01-02")))
+		}
+	}
+	if id := ctrl("note"); id != "" {
+		if n := purchaseRegisterNote(info, total); n != "" {
+			form = append(form, map[string]any{"id": id, "type": "textarea", "value": n})
+			notes = append(notes, "备注 = "+n)
+		}
+	}
+	return form, notes
+}
+
+// createPurchaseRegisterDraft 代建"整采购一张"的「27-流水登记」并退回到登记人。
+//
+// uuid = `<采购实例code>-ALL`：同一采购重跑会撞 60012（建单成功但本地没落库时），
+// 由 createRegisterDraft 自动换带时间戳的键重试。
+func createPurchaseRegisterDraft(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	registerCode string, info *purchaseInfo, total float64, finishMS int64,
+	uuid string) (string, error) {
+
+	form, notes := buildPurchaseRegisterForm(cfg, info, total, finishMS)
+	for _, n := range notes {
+		fmt.Printf("  预填 %s\n", n)
+	}
+	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid,
+		fmt.Sprintf("请核对/补齐这笔采购的流水信息（%d 项明细，合计 %.2f 元）："+
+			"转账日期、转账截图、金额去向、是否走流动资金", len(info.Items), total))
+}
+
+// notifyPurchaseRegistrant 私信登记人：一笔采购只发一张登记单待填。
+func notifyPurchaseRegistrant(ctx context.Context, cfg *config.Config, client *feishu.Client,
+	info *purchaseInfo, code string, total float64) error {
+
+	userID := cfg.RegisterUserID()
+	if userID == "" {
+		return fmt.Errorf("config 缺 flow_register.user_id，无法通知登记人")
+	}
+	text := buildPurchaseRegisterNotice(cfg, info, code, total)
+	if err := sendWithAdminFallback(ctx, cfg, client, userID, text,
+		fmt.Sprintf("采购「%s」的流水登记单已创建", info.ProjectName)); err != nil {
+		return err
+	}
+	fmt.Printf("  ✓ 已私信登记人 %s：1 张流水登记单待补（合计 %.2f）\n", userID, total)
+	return nil
+}
+
+// buildPurchaseRegisterNotice 是"一采购一张登记单"发给登记人的正文（纯函数）。
+func buildPurchaseRegisterNotice(cfg *config.Config, info *purchaseInfo, code string,
+	total float64) string {
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "【流水登记】采购审批「%s」已通过（%d 项明细，合计 %.2f 元），已代建 1 张「27-流水登记」待你补齐：\n",
+		info.ProjectName, len(info.Items), total)
+	if code != "" {
+		fmt.Fprintf(&b, "   %s\n", buildApprovalApplink(cfg, code))
+	} else {
+		b.WriteString("   （代建后这里是登记单链接）\n")
+	}
+	b.WriteString("补：转账日期 / 转账截图 / 金额去向 / 是否走流动资金。\n")
+	b.WriteString("提交后在审批里通过 → 系统把这笔采购的共有信息回写到「27 - 收支表」的全部流水行" +
+		"（每行金额保持各自明细的金额，不会被合计覆盖）。\n")
+	b.WriteString("发票单已同时发给采购提交人，不用等这一步。\n")
+	b.WriteString("提示：这张单在飞书里显示「审批中」是正常的（= 退回发起人待重提）。" +
 		"请在飞书「待办」里点开 → 补内容 → 点「提交」；别点「再次提交」（那会另开一张新单）。")
 	return b.String()
 }
@@ -536,13 +667,32 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 
 	// 目标流水行：① 本地映射 ②「流水审批ID」反查 ③ 备注精确匹配 ④ 金额匹配
 	ledgerRecID, purchaseCode := "", ""
+	regIdx := 0
 	if r, ok, err := db.GetFlowRegister(ctx, opts.Instance); err == nil && ok {
-		ledgerRecID, purchaseCode = r.LedgerRecordID, r.PurchaseInstanceCode
+		ledgerRecID, purchaseCode, regIdx = r.LedgerRecordID, r.PurchaseInstanceCode, r.ItemIndex
 		if r.State == store.FlowRegisterApplied && !opts.Force {
 			fmt.Printf("  = 登记单 %s 已经覆盖过流水行（%s），跳过\n", short(opts.Instance), ledgerRecID)
 			return nil
 		}
 	}
+
+	// ★ 2026-11-30 新口径：一笔采购只建一张登记单（ItemIndex=0、没有单行映射）。
+	//   它的金额是整笔采购的**合计**，绝不能拿去覆盖某一行 —— 只回写共有信息到所有行。
+	if purchaseCode != "" && regIdx <= 0 {
+		var attach []map[string]string
+		if len(ff.Screenshots) > 0 {
+			var uerr error
+			attach, uerr = uploadScreenshotsToBitable(ctx, client, flowBase.AppToken, ff.Screenshots, opts.Instance)
+			if uerr != nil {
+				fmt.Printf("  ⚠ 转账截图转存失败（不影响其它字段）: %v\n", uerr)
+			} else {
+				fmt.Printf("  ✓ 转账截图转存 %d 张\n", len(attach))
+			}
+		}
+		return applyPerPurchaseRegister(ctx, cfg, client, db, ff, purchaseCode, opts.Instance,
+			attach, flowBase.AppToken, ledgerTbl, opts.DryRun)
+	}
+
 	if ledgerRecID == "" && purchaseCode != "" {
 		// 本地有映射但没记到行 → 按明细序号对采购的流水行
 		if p, ok, _ := db.GetPurchase(ctx, purchaseCode); ok {
@@ -618,7 +768,7 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 	//   → 新口径的开票判据 item_index>0 不成立 → 登记完成后**一张发票单都不建**
 	//   （实测 11-08 起 20 笔已登记完成的采购全都没发票单，用户报「关联人没收到发票单」）。
 	//   序号来源：本地已有序号 > 按采购的流水行顺序还原。
-	regIdx := 0
+	regIdx = 0
 	if prevReg, found, rerr := db.GetFlowRegister(ctx, opts.Instance); rerr == nil && found {
 		regIdx = prevReg.ItemIndex
 	}
@@ -643,6 +793,127 @@ func RunFlowRegister(ctx context.Context, opts FlowRegisterOptions) error {
 	}
 	fmt.Printf("✓ 流水登记 %s 处理完成（流水行 %s）\n", short(opts.Instance), ledgerRecID)
 	return nil
+}
+
+// applyPerPurchaseRegister 把"一采购一张"的登记数据回写到该采购的**全部**流水行。
+//
+// 与逐明细口径的区别（用户 2026-11-30）：
+//   - 登记单金额 = 该采购所有明细之和，**不能**覆盖任何一行的金额；
+//   - 只写共有信息：收支方向 / 发生日期 / 金额来源 / 金额去向 / 转账截图 /
+//     是否走流动资金 / 流水审批ID；
+//   - 备注、科目、项目组、金额都是逐明细的，不动。
+//
+// 金额只做**一致性校验**：登记单合计 ≠ 各行之和时只告警（说明表被手工改过），
+// 仍按登记数据回写共有字段，不因为对不上就整笔不回写。
+func applyPerPurchaseRegister(ctx context.Context, cfg *config.Config, c *feishu.Client,
+	db *store.DB, ff *flowForm, purchaseCode, instanceCode string,
+	attach []map[string]string, appToken, ledgerTbl string, dryRun bool) error {
+
+	p, ok, err := db.GetPurchase(ctx, purchaseCode)
+	if err != nil {
+		return fmt.Errorf("读采购留痕失败: %w", err)
+	}
+	if !ok || p == nil || len(p.LedgerRecordIDs) == 0 {
+		return fmt.Errorf("采购 %s 本地没有流水行留痕，无法回写（一采购一张登记单需要知道它的全部流水行）",
+			short(purchaseCode))
+	}
+	fmt.Printf("▶ 流水登记 %s（整采购口径）：类型=%s 合计=%.2f → 采购 %s 的 %d 行流水\n",
+		short(instanceCode), orDash(ff.Kind), ff.Amount(), short(purchaseCode), len(p.LedgerRecordIDs))
+
+	// 一致性校验：登记单金额 vs 各行金额之和（只告警）。
+	if total := ff.Amount(); total > 0 {
+		amtHdr := cfg.Field("ledger", "amount")
+		sum, read := 0.0, 0
+		for _, id := range p.LedgerRecordIDs {
+			rec, rerr := c.GetBitableRecord(ctx, appToken, ledgerTbl, id)
+			if rerr != nil {
+				continue
+			}
+			sum += floatVal(rec.Fields[amtHdr])
+			read++
+		}
+		if read > 0 && !sameMoney(sum, total) {
+			fmt.Printf("  ⚠ 登记单合计 %.2f 与该采购 %d 行流水之和 %.2f 对不上（只告警，仍回写共有字段）\n",
+				total, read, sum)
+		}
+	}
+
+	fields := ledgerSharedFields(cfg, ff, attach)
+	if dryRun {
+		b, _ := json.Marshal(fields)
+		fmt.Printf("  [dry-run] 将回写 %d 行：%s\n", len(p.LedgerRecordIDs), trunc(string(b), 400))
+		return nil
+	}
+	failed := 0
+	for _, id := range p.LedgerRecordIDs {
+		if uerr := c.UpdateBitableRecord(ctx, appToken, ledgerTbl, id, fields); uerr != nil {
+			failed++
+			fmt.Printf("  ✗ 回写流水行 %s 失败: %v%s\n", id, uerr,
+				writeDeniedHint(ctx, c, cfg, appToken, uerr))
+		}
+	}
+	if failed > 0 {
+		_ = db.SetFlowRegisterState(ctx, instanceCode, store.FlowRegisterFailed,
+			fmt.Sprintf("%d 行流水回写失败", failed))
+		return fmt.Errorf("回写流水行失败 %d/%d 行（可重跑本实例）", failed, len(p.LedgerRecordIDs))
+	}
+	fmt.Printf("  ✓ 已回写 %d 行流水的共有字段（%d 个字段；各行金额不动）\n",
+		len(p.LedgerRecordIDs), len(fields))
+	if err := db.UpsertFlowRegister(ctx, store.FlowRegisterSync{
+		InstanceCode:         instanceCode,
+		PurchaseInstanceCode: purchaseCode,
+		LedgerRecordID:       "",
+		ItemIndex:            0,
+		State:                store.FlowRegisterApplied,
+	}); err != nil {
+		fmt.Printf("  ⚠ 本地留痕失败（不影响流水）: %v\n", err)
+	}
+	fmt.Printf("✓ 流水登记 %s 处理完成（整采购 %d 行）\n", short(instanceCode), len(p.LedgerRecordIDs))
+	return nil
+}
+
+// ledgerSharedFields 是"整采购一张登记单"通过后回写到每一行的字段：
+// 只含这笔采购共有的信息，**不含金额**（每行金额是各自明细的），也不碰备注/科目/项目组。
+func ledgerSharedFields(cfg *config.Config, ff *flowForm, attach []map[string]string) map[string]any {
+	F := func(k string) string { return cfg.Field("ledger", k) }
+	f := map[string]any{}
+	if ff.Kind != "" {
+		if v := F("direction"); v != "" {
+			f[v] = ff.Direction()
+		}
+	}
+	if ff.DateMS > 0 {
+		if v := F("occurred_at"); v != "" {
+			f[v] = ff.DateMS
+		}
+	}
+	if ff.Source != "" {
+		if v := F("amount_source"); v != "" {
+			f[v] = ff.Source
+		}
+	}
+	if ff.Destination != "" {
+		if v := F("amount_dest"); v != "" {
+			f[v] = ff.Destination
+		}
+	}
+	if len(attach) > 0 {
+		if v := F("screenshots"); v != "" {
+			f[v] = attach
+		}
+	}
+	if ff.WorkingCapital != "" {
+		if v := F("working_capital"); v != "" {
+			f[v] = ff.WorkingCapital
+		}
+	}
+	if v := F("flow_id"); v != "" {
+		f[v] = map[string]string{
+			"link": buildApprovalApplink(cfg, ff.InstanceCode),
+			"text": "查看流水登记",
+		}
+	}
+	return f
 }
 
 // FlowRegisterRejectOptions 是一次「流水登记被拒」清理的入参。
@@ -700,17 +971,49 @@ func RejectFlowRegister(ctx context.Context, opts FlowRegisterRejectOptions) err
 	}
 	client := feishu.NewClient(cfg.Feishu.BaseURL, cfg.Feishu.AppID, cfg.Feishu.AppSecret)
 
-	ledgerRecID, purchaseCode := "", ""
+	ledgerRecID, purchaseCode, itemIdx := "", "", 0
 	if r, found, err := db.GetFlowRegister(ctx, opts.Instance); err == nil && found {
 		if r.State == store.FlowRegisterRejected && !opts.Force {
 			fmt.Printf("  = 登记单 %s 已处理过（被拒，流水行已删）→ 跳过\n", short(opts.Instance))
 			return nil
 		}
-		ledgerRecID, purchaseCode = r.LedgerRecordID, r.PurchaseInstanceCode
+		ledgerRecID, purchaseCode, itemIdx = r.LedgerRecordID, r.PurchaseInstanceCode, r.ItemIndex
+	}
+
+	// ★ 2026-11-30 新口径：一笔采购一张登记单 → 被拒时删掉**这笔采购的全部流水行**。
+	//   老口径（按明细一张）仍只删自己那一行。
+	perPurchase := purchaseCode != "" && itemIdx <= 0
+	if perPurchase {
+		p, ok, perr := db.GetPurchase(ctx, purchaseCode)
+		if perr == nil && ok && p != nil && len(p.LedgerRecordIDs) > 0 {
+			fid := cfg.Field("ledger", "flow_id")
+			for _, id := range p.LedgerRecordIDs {
+				if opts.DryRun {
+					fmt.Printf("  [dry-run] 将删除流水行 %s（整采购口径）\n", id)
+					continue
+				}
+				rec, gerr := client.GetBitableRecord(ctx, flowBase.AppToken, ledgerTbl, id)
+				if gerr != nil {
+					fmt.Printf("  ⚠ 流水行 %s 读不到（当作已删）: %v\n", id, gerr)
+					continue
+				}
+				if fid != "" && !strings.Contains(string(rec.Fields[fid]), opts.Instance) {
+					fmt.Printf("  ⚠ 流水行 %s 的「流水审批ID」不指向本登记单 → 不删\n", id)
+					continue
+				}
+				if derr := client.DeleteBitableRecord(ctx, flowBase.AppToken, ledgerTbl, id); derr != nil {
+					return fmt.Errorf("删除流水行 %s 失败: %w", id, derr)
+				}
+				fmt.Printf("  ✓ 已删除流水行 %s（这笔流水作废）\n", id)
+			}
+			ledgerRecID = ""
+		} else {
+			fmt.Printf("  ⚠ 采购 %s 本地没有流水行留痕，整采购口径无法删除\n", short(purchaseCode))
+		}
 	}
 
 	// ① 找流水行：本地映射优先；没有就按「流水审批ID」里含本登记单 code 反查
-	if ledgerRecID == "" {
+	if !perPurchase && ledgerRecID == "" {
 		ledgerRecID = findLedgerRowByFlowID(ctx, cfg, client, flowBase.AppToken, ledgerTbl, opts.Instance)
 	}
 	if ledgerRecID != "" && purchaseCode == "" {
@@ -721,6 +1024,8 @@ func RejectFlowRegister(ctx context.Context, opts FlowRegisterRejectOptions) err
 
 	// ② 删除流水行（删前校验：这一行确实指向本登记单，绝不误删）
 	switch {
+	case perPurchase:
+		// 整采购口径已在上面统一删除
 	case ledgerRecID == "":
 		fmt.Printf("  ⚠ 找不到该登记单对应的流水行（可能已删）—— 只做采购表标记\n")
 	case opts.DryRun:
@@ -1256,7 +1561,9 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 	}
 	deptByName, _ := loadDepts(ctx, client, db, cfg)
 
-	// 各登记单的转账截图 → 上传到审批系统换 file code，作为发票单的「付款记录」。
+	// 各登记单的「金额来源 / 是否走流动资金」→ 拿来预填发票单的「资金来源」。
+	// ★ 2026-11-30：发票审批单已删除「付款记录」控件 → 转账截图不再转存/预填
+	//   （写已删除的控件会让建单报 1390001）。付款凭证只留在收支表「🔗 付款/收款截图」。
 	// 登记单 code 从流水行的「流水审批ID」里取。
 	rows, err := listLedgerRows(ctx, cfg, client, flowBase.AppToken, ledgerTbl)
 	if err != nil {
@@ -1266,7 +1573,6 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 	for _, r := range rows {
 		byID[r.RecordID] = r
 	}
-	var payTokens []string
 	for _, id := range prev.LedgerRecordIDs {
 		r, ok := byID[id]
 		if !ok {
@@ -1278,7 +1584,7 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		}
 		rdet, _, err := client.GetInstanceDetail(ctx, code)
 		if err != nil {
-			fmt.Printf("  ⚠ 读登记单 %s 失败（少一张付款截图）: %v\n", short(code), err)
+			fmt.Printf("  ⚠ 读登记单 %s 失败（发票单的资金来源可能留空）: %v\n", short(code), err)
 			continue
 		}
 		rws, err := feishu.ParseForm(rdet.Form)
@@ -1294,25 +1600,11 @@ func maybeCreateInvoiceForPurchase(ctx context.Context, cfg *config.Config, clie
 		if info.WorkingCapital == "" && rff.WorkingCapital != "" {
 			info.WorkingCapital = rff.WorkingCapital
 		}
-		for i, u := range rff.Screenshots {
-			tok, err := downloadAndUploadApprovalFile(ctx, client, u,
-				fmt.Sprintf("付款截图-%s-%d", short(code), i+1))
-			if err != nil {
-				fmt.Printf("  ⚠ 付款截图转审批文件失败: %v\n", err)
-				continue
-			}
-			payTokens = append(payTokens, tok)
-		}
-	}
-	if len(payTokens) > 0 {
-		fmt.Printf("  ✓ 付款截图 %d 张将预填进发票单\n", len(payTokens))
-	} else {
-		fmt.Println("  ⚠ 登记单里没有转账截图，发票单的「付款记录」留空由提交人补")
 	}
 
 	// 幂等键：老口径默认 = 采购实例号；"拒绝后重开"时加被拒实例的短 code 当后缀。
 	invoiceCode, err := createInvoiceDraftWithKey(ctx, cfg, client, db, deptByName, inv.Code, info,
-		payTokens, invoiceIdemKey(info.InstanceCode, opts.KeySuffix))
+		nil, invoiceIdemKey(info.InstanceCode, opts.KeySuffix))
 	if err != nil {
 		_ = db.UpsertPurchase(ctx, store.PurchaseSync{
 			PurchaseInstanceCode: purchaseCode, ApprovalCode: info.ApprovalCode,
