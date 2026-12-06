@@ -3,6 +3,7 @@ package pipeline
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coffee/finance-router/internal/config"
 )
@@ -24,7 +25,8 @@ func TestPurchaseRegisterTotalAndForm(t *testing.T) {
 	if got := purchaseRegisterTotal(info); got != 30.5 {
 		t.Fatalf("合计 = %v, want 30.5", got)
 	}
-	form, notes := buildPurchaseRegisterForm(cfg, info, 30.5, 0)
+	now := time.Date(2026, 12, 6, 18, 30, 0, 0, time.Local)
+	form, notes := buildPurchaseRegisterForm(cfg, info, 30.5, now)
 
 	byID := map[string]any{}
 	for _, f := range form {
@@ -38,6 +40,22 @@ func TestPurchaseRegisterTotalAndForm(t *testing.T) {
 	}
 	if v, ok := byID[cfg.Control(config.RoleLedgerRegister, "expense_amount")]; !ok || v != 30.5 {
 		t.Errorf("支出金额应预填合计 30.5，实际 %v", byID)
+	}
+	// 2026-12-06 新预填：类型/是否走流动资金/金额去向/日期，提交后守卫按这几项校验。
+	for field, wantText := range map[string]string{
+		"是否走流动资金": "是",
+		"金额去向":    "物资购买",
+	} {
+		key := map[string]string{"是否走流动资金": "working_capital", "金额去向": "destination"}[field]
+		id := cfg.Control(config.RoleLedgerRegister, key)
+		want := cfg.OptionValue(config.RoleLedgerRegister, field, wantText)
+		if v, ok := byID[id]; !ok || v != want {
+			t.Errorf("%s应预填「%s」的选项 value，实际 %v", field, wantText, byID)
+		}
+	}
+	if v, ok := byID[cfg.Control(config.RoleLedgerRegister, "date")]; !ok ||
+		v != now.Format(time.RFC3339) {
+		t.Errorf("转账日期应预填建单当天 %s，实际 %v", now.Format(time.RFC3339), byID)
 	}
 	note, _ := byID[cfg.Control(config.RoleLedgerRegister, "note")].(string)
 	if !strings.Contains(note, "测试项目") || !strings.Contains(note, "30.50") ||

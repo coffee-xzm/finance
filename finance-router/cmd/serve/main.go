@@ -819,6 +819,23 @@ func (s *service) process(ctx context.Context, j job) {
 			fmt.Printf("  ✓ 流水登记 %s（被拒）处理完成\n", short(j.InstanceCode))
 			return
 		}
+		// ★ 2026-12-06 新口径：登记单提交后先过"守卫"——
+		//   支出金额与 4 个预填项都和采购审批一致 → 扮演登记人自动同意；
+		//   不一致 → 退回发起人；非肖瑞帆手动提交且无采购来源 → 退回。
+		//   PENDING 里还包含"已退回发起人待提交"（守卫自己会跳过，见 registerguard.go）。
+		if strings.EqualFold(j.Status, "PENDING") {
+			if err := pipeline.GuardPurchaseRegister(ctx, pipeline.RegisterGuardOptions{
+				CfgPath: s.cfg.Path, Instance: j.InstanceCode,
+			}); err != nil {
+				s.failed.Add(1)
+				s.markEvent(ctx, j.EventID, store.EventError, err.Error())
+				fmt.Printf("  ✗ 流水登记守卫失败: %v\n", err)
+				return
+			}
+			s.processed.Add(1)
+			s.markEvent(ctx, j.EventID, store.EventAccepted, "流水登记守卫已执行")
+			return
+		}
 		if !strings.EqualFold(j.Status, "APPROVED") && store.StateWord(j.Status) != "已通过" {
 			// ★ 2026-10-26 用户口径：登记单被**撤回/取消**（不是被审批人拒绝，那种走上面
 			//   的「个人垫付」分支）→ 整条链路一起作废。
@@ -1017,15 +1034,25 @@ func (s *service) handleOtherEvent(ctx context.Context, eventType string, base *
 	if base != nil && base.Header != nil {
 		eventID = base.Header.EventID
 	}
-	// 非本项目的审批定义直接忽略（连痕迹都不留）
-	if s.cfg.Feishu.ApprovalCode != "" && approvalCode != "" &&
+	// 非本项目的审批定义直接忽略（连痕迹都不留）。
+	// 例外：「27-流水登记」的 approval_task 事件要拿来**尽快**触发"提交后守卫"
+	// （申请人重新提交后马上自动通过/退回，不用等 10 分钟补漏；事件丢了也有补漏兜底）。
+	role := s.roleFor(approvalCode)
+	if role == "" {
+		return nil
+	}
+	if role != config.RoleLedgerRegister && s.cfg.Feishu.ApprovalCode != "" &&
 		approvalCode != s.cfg.Feishu.ApprovalCode {
 		return nil
 	}
 
 	// ★ 有些事件（实测 approval_task 的 v2 事件）**不带 event_id**，而留痕表用
-	//   event_id 做幂等键 —— 硬写只会刷一行"留痕失败"，噪音盖住真问题。直接跳过。
+	//   event_id 做幂等键 —— 硬写只会刷一行"留痕失败"，噪音盖住真问题。
+	//   但登记单的任务事件即使没有 event_id 也要触发守卫，所以放在这里分流。
 	if eventID == "" {
+		if role == config.RoleLedgerRegister && instanceCode != "" {
+			s.enqueueRegisterGuard(instanceCode, "", "PENDING")
+		}
 		return nil
 	}
 	res, first, err := s.db.RecordEvent(ctx, store.Event{
@@ -1041,7 +1068,19 @@ func (s *service) handleOtherEvent(ctx context.Context, eventType string, base *
 		fmt.Printf("  · %s 收到并留痕（实例 %s，状态 %s）\n", eventType, short(instanceCode), status)
 	}
 	_ = res
+	if role == config.RoleLedgerRegister && instanceCode != "" {
+		s.enqueueRegisterGuard(instanceCode, eventID, "PENDING")
+	}
 	return nil
+}
+
+// enqueueRegisterGuard 把"登记单任务/实例变化"转成一次提交后守卫任务。
+// 队列满时丢弃，由 10 分钟补漏扫描重试（与其它入队点同样的降级策略）。
+func (s *service) enqueueRegisterGuard(instanceCode, eventID, status string) {
+	if !s.enqueue(job{InstanceCode: instanceCode, EventID: eventID, Status: status,
+		Role: config.RoleLedgerRegister}) {
+		fmt.Printf("     （队列已满，流水登记守卫交给 10 分钟补漏扫描）\n")
+	}
 }
 
 // ── 小工具 ────────────────────────────────────────────────────

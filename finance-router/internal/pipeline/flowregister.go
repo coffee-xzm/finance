@@ -266,24 +266,31 @@ func createFlowRegisterDraft(ctx context.Context, cfg *config.Config, client *fe
 	for _, n := range notes {
 		fmt.Printf("  预填 %s\n", n)
 	}
-	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid,
+	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid, cfg.RegisterUserID(),
 		"请核对/补齐流水信息（转账日期、金额、截图、金额来源/去向）后提交")
 }
 
 // createRegisterDraft 是"建登记单 + 退回到发起人"的公共部分（逐明细 / 整采购两种口径共用）。
+//
+// userID 是这张单的**发起人**：
+//   - 逐明细（老口径）→ 登记人（肖瑞帆），沿用 2026-09 起的行为；
+//   - 整采购（2026-12-06 起）→ 采购审批的提交人，由他补截图后提交。
 func createRegisterDraft(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	registerCode string, form []map[string]any, uuid, rollbackNote string) (string, error) {
+	registerCode string, form []map[string]any, uuid, userID, rollbackNote string) (string, error) {
 
-	userID := cfg.RegisterUserID()
-	if userID == "" {
-		return "", fmt.Errorf("config 缺 flow_register.user_id（流水登记人）")
+	if strings.TrimSpace(userID) == "" {
+		return "", fmt.Errorf("登记单发起人为空（采购提交人 / flow_register.user_id 都没配）")
 	}
+	// 「再次提交」会另开一张新实例 → 新实例没有本地「采购↔登记单」绑定，
+	// 自动校验就再也认不出它；代建单一律关掉（见 2026-09-30 代建发票单的同类事故）。
+	noSubmitAgain := false
 	req := feishu.CreateInstanceRequest{
-		ApprovalCode:  registerCode,
-		UserID:        userID,
-		Form:          form,
-		UUID:          uuid,
-		AllowResubmit: true,
+		ApprovalCode:     registerCode,
+		UserID:           userID,
+		Form:             form,
+		UUID:             uuid,
+		AllowResubmit:    true,
+		AllowSubmitAgain: &noSubmitAgain,
 	}
 	newCode, err := client.CreateInstance(ctx, req)
 	if err != nil && isDateRangeErr(err) {
@@ -404,12 +411,12 @@ func purchaseRegisterNote(info *purchaseInfo, total float64) string {
 
 // buildPurchaseRegisterForm 组装"整采购一张"的「27-流水登记」预填表单（纯函数）。
 //
-// 预填的是确定的部分：类型=支出、支出金额=所有明细之和、备注=项目名（N 项明细，
-// 合计 X 元）；转账日期只在**当天**预填（该表单对过去的日期报 out of range，
-// 见 buildFlowRegisterForm 的注释）。「是否走流动资金 / 金额去向 / 转账截图」是
-// 登记人的判断，不预填（错填比留空更容易误导）。
+// 2026-12-06 用户口径：这张单**交给采购审批的提交人**核对/补截图后提交，预填：
+// 转账日期 = 建单当天、类型 = 支出、是否走流动资金 = 是、金额去向 = 物资购买、
+// 支出金额 = 全部明细合计、备注 = 项目名（N 项明细，合计 X 元）。
+// 提交后服务会校验这几个预填项有没有被改（见 registerguard.go）：不一致就退回发起人。
 func buildPurchaseRegisterForm(cfg *config.Config, info *purchaseInfo, total float64,
-	finishMS int64) (form []map[string]any, notes []string) {
+	now time.Time) (form []map[string]any, notes []string) {
 
 	form = []map[string]any{}
 	ctrl := func(k string) string { return cfg.Control(config.RoleLedgerRegister, k) }
@@ -420,19 +427,25 @@ func buildPurchaseRegisterForm(cfg *config.Config, info *purchaseInfo, total flo
 			notes = append(notes, "类型 = 支出")
 		}
 	}
+	if id := ctrl("working_capital"); id != "" {
+		if v := cfg.OptionValue(config.RoleLedgerRegister, "是否走流动资金", "是"); v != "" {
+			form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
+			notes = append(notes, "是否走流动资金 = 是")
+		}
+	}
+	if id := ctrl("destination"); id != "" {
+		if v := cfg.OptionValue(config.RoleLedgerRegister, "金额去向", "物资购买"); v != "" {
+			form = append(form, map[string]any{"id": id, "type": "radioV2", "value": v})
+			notes = append(notes, "金额去向 = 物资购买")
+		}
+	}
 	if id := ctrl("expense_amount"); id != "" && total != 0 {
 		form = append(form, map[string]any{"id": id, "type": "amount", "value": total, "currency": "CNY"})
 		notes = append(notes, fmt.Sprintf("支出金额 = %.2f（%d 项明细合计）", total, len(info.Items)))
 	}
-	if id := ctrl("date"); id != "" && finishMS > 0 {
-		t := time.UnixMilli(finishMS)
-		if sameDay(t, time.Now()) {
-			form = append(form, map[string]any{"id": id, "type": "date", "value": t.Format(time.RFC3339)})
-			notes = append(notes, "转账日期 = "+t.Format("2006-01-02"))
-		} else {
-			notes = append(notes, fmt.Sprintf("转账日期留空（采购完成于 %s，不是今天；表单对过去的日期报 out of range）",
-				t.Format("2006-01-02")))
-		}
+	if id := ctrl("date"); id != "" {
+		form = append(form, map[string]any{"id": id, "type": "date", "value": now.Format(time.RFC3339)})
+		notes = append(notes, "转账日期 = "+now.Format("2006-01-02")+"（建单当天）")
 	}
 	if id := ctrl("note"); id != "" {
 		if n := purchaseRegisterNote(info, total); n != "" {
@@ -443,58 +456,73 @@ func buildPurchaseRegisterForm(cfg *config.Config, info *purchaseInfo, total flo
 	return form, notes
 }
 
-// createPurchaseRegisterDraft 代建"整采购一张"的「27-流水登记」并退回到登记人。
+// createPurchaseRegisterDraft 代建"整采购一张"的「27-流水登记」，发起人 = 采购提交人，
+// 建完立刻退回到发起人（让他补截图后提交）。
 //
 // uuid = `<采购实例code>-ALL`：同一采购重跑会撞 60012（建单成功但本地没落库时），
 // 由 createRegisterDraft 自动换带时间戳的键重试。
 func createPurchaseRegisterDraft(ctx context.Context, cfg *config.Config, client *feishu.Client,
-	registerCode string, info *purchaseInfo, total float64, finishMS int64,
-	uuid string) (string, error) {
+	registerCode string, info *purchaseInfo, total float64, uuid string) (string, error) {
 
-	form, notes := buildPurchaseRegisterForm(cfg, info, total, finishMS)
+	form, notes := buildPurchaseRegisterForm(cfg, info, total, time.Now())
 	for _, n := range notes {
 		fmt.Printf("  预填 %s\n", n)
 	}
-	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid,
-		fmt.Sprintf("请核对/补齐这笔采购的流水信息（%d 项明细，合计 %.2f 元）："+
-			"转账日期、转账截图、金额去向、是否走流动资金", len(info.Items), total))
+	applicant := strings.TrimSpace(info.ApplicantID)
+	if applicant == "" {
+		// 兜底：读不到采购提交人时退回登记人，至少别让这张单建不出来。
+		fmt.Println("  ⚠ 读不到采购提交人 user_id → 流水登记单改用登记人作为发起人")
+		applicant = cfg.RegisterUserID()
+	}
+	return createRegisterDraft(ctx, cfg, client, registerCode, form, uuid, applicant,
+		fmt.Sprintf("请核对这笔采购的流水信息（%d 项明细，合计 %.2f 元）："+
+			"类型/是否走流动资金/金额去向/转账日期已按采购审批预填，请勿修改；"+
+			"补转账截图后点「提交」（不要点「撤回」）。"+
+			"金额或预填项与采购审批不一致时，系统会自动退回。", len(info.Items), total))
 }
 
-// notifyPurchaseRegistrant 私信登记人：一笔采购只发一张登记单待填。
+// notifyPurchaseRegistrant 私信**采购提交人**：这笔采购的流水登记单已建好、待他提交。
+//
+// 2026-12-06 起流水登记单的发起人 = 采购提交人（不再是登记人肖瑞帆）；
+// 登记人只在"自动校验退回 / 自动通过失败"时收到告警（见 registerguard.go）。
 func notifyPurchaseRegistrant(ctx context.Context, cfg *config.Config, client *feishu.Client,
 	info *purchaseInfo, code string, total float64) error {
 
-	userID := cfg.RegisterUserID()
+	userID := strings.TrimSpace(info.ApplicantID)
 	if userID == "" {
-		return fmt.Errorf("config 缺 flow_register.user_id，无法通知登记人")
+		userID = cfg.RegisterUserID()
+	}
+	if userID == "" {
+		return fmt.Errorf("采购提交人与 flow_register.user_id 都为空，无法通知")
 	}
 	text := buildPurchaseRegisterNotice(cfg, info, code, total)
 	if err := sendWithAdminFallback(ctx, cfg, client, userID, text,
-		fmt.Sprintf("采购「%s」的流水登记单已创建", info.ProjectName)); err != nil {
+		fmt.Sprintf("采购「%s」的流水登记单已创建，待提交", info.ProjectName)); err != nil {
 		return err
 	}
-	fmt.Printf("  ✓ 已私信登记人 %s：1 张流水登记单待补（合计 %.2f）\n", userID, total)
+	fmt.Printf("  ✓ 已私信采购提交人 %s：1 张流水登记单待提交（合计 %.2f）\n", userID, total)
 	return nil
 }
 
-// buildPurchaseRegisterNotice 是"一采购一张登记单"发给登记人的正文（纯函数）。
+// buildPurchaseRegisterNotice 是"一采购一张登记单"发给**采购提交人**的正文（纯函数）。
 func buildPurchaseRegisterNotice(cfg *config.Config, info *purchaseInfo, code string,
 	total float64) string {
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "【流水登记】采购审批「%s」已通过（%d 项明细，合计 %.2f 元），已代建 1 张「27-流水登记」待你补齐：\n",
-		info.ProjectName, len(info.Items), total)
+	fmt.Fprintf(&b, "【流水登记】你的采购审批「%s」已通过（%d 项明细，合计 %.2f 元），"+
+		"系统已用你的名义建好 1 张「27-流水登记」：\n", info.ProjectName, len(info.Items), total)
 	if code != "" {
 		fmt.Fprintf(&b, "   %s\n", buildApprovalApplink(cfg, code))
 	} else {
 		b.WriteString("   （代建后这里是登记单链接）\n")
 	}
-	b.WriteString("补：转账日期 / 转账截图 / 金额去向 / 是否走流动资金。\n")
-	b.WriteString("提交后在审批里通过 → 系统把这笔采购的共有信息回写到「27 - 收支表」的全部流水行" +
-		"（每行金额保持各自明细的金额，不会被合计覆盖）。\n")
-	b.WriteString("发票单已同时发给采购提交人，不用等这一步。\n")
-	b.WriteString("提示：这张单在飞书里显示「审批中」是正常的（= 退回发起人待重提）。" +
-		"请在飞书「待办」里点开 → 补内容 → 点「提交」；别点「再次提交」（那会另开一张新单）。")
+	b.WriteString("已按采购审批预填：类型=支出、是否走流动资金=是、金额去向=物资购买、" +
+		"支出金额=明细合计、转账日期=建单当天。**这几项请勿修改**。\n")
+	b.WriteString("你只需要：补「转账截图」→ 点「提交」。提交后系统校验一致的自动通过；" +
+		"金额或预填项被改过会被自动退回。\n")
+	b.WriteString("⚠ 请不要点「撤回」：撤回会作废整笔采购链路（流水行、发票单一起作废）。\n")
+	b.WriteString("提示：这张单在飞书「待办」里显示待提交是正常的（= 已退回发起人）。" +
+		"别点「再次提交」（那会另开一张新单）。")
 	return b.String()
 }
 

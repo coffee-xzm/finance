@@ -390,15 +390,15 @@ func RunPurchase(ctx context.Context, opts PurchaseOptions) error {
 		case regCode != "":
 			fmt.Printf("  = 整采购流水登记单已代建过（%s，合计 %.2f），跳过\n", short(regCode), total)
 		case opts.DryRun:
-			form, _ := buildPurchaseRegisterForm(cfg, info, total, info.FinishTimeMS)
+			form, _ := buildPurchaseRegisterForm(cfg, info, total, time.Now())
 			b, _ := json.Marshal(form)
-			fmt.Printf("  [dry-run] 流水登记单（整采购 1 张，登记人=%s，合计 %.2f）: %s\n",
-				cfg.RegisterUserID(), total, trunc(string(b), 320))
+			fmt.Printf("  [dry-run] 流水登记单（整采购 1 张，发起人=%s，合计 %.2f）: %s\n",
+				info.ApplicantID, total, trunc(string(b), 320))
 		case registerAppr.Code == "" || cfg.RegisterUserID() == "":
 			fmt.Printf("  ⚠ 没配流水登记审批/登记人 → 跳过流水登记（发票单已发）\n")
 		default:
 			code, derr := createPurchaseRegisterDraft(ctx, cfg, client, registerAppr.Code,
-				info, total, info.FinishTimeMS, info.InstanceCode+"-ALL")
+				info, total, info.InstanceCode+"-ALL")
 			if code == "" {
 				_ = db.UpsertPurchase(ctx, store.PurchaseSync{
 					PurchaseInstanceCode: info.InstanceCode, ApprovalCode: info.ApprovalCode,

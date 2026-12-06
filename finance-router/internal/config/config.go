@@ -190,6 +190,17 @@ type FlowRegister struct {
 	// 待填登记单）继续按"每条明细一张登记单、登记完成后开票"的旧口径跑完。
 	// 空串 = 关闭新口径（全部按旧口径）。
 	PerPurchaseSince string `yaml:"per_purchase_since"`
+
+	// AutoGuardSince 是"流水登记单提交后自动校验（自动通过/退回）"的生效时间（RFC3339）。
+	//
+	// 用户 2026-12-06 口径：采购审批自动创建的流水登记单交给**采购提交人**发起并预填；
+	// 提交后服务校验「支出金额 = 采购明细合计」与 4 个预填项（类型/是否走流动资金/
+	// 金额去向/转账日期），全部一致就扮演登记人（肖瑞帆）自动同意，不一致就退回发起人。
+	//
+	// 只有**建单时间**不早于它的登记单才参与自动判定；空串 = 关闭。
+	// 单独设一个时间点（而不是复用 per_purchase_since）：上线时已经积压的
+	// 在途登记单仍由登记人手动收尾，不参与自动判定。
+	AutoGuardSince string `yaml:"auto_guard_since"`
 }
 
 // PerPurchaseRegisterSince 返回"一采购一张流水登记单"的生效时间点。
@@ -208,6 +219,20 @@ func (c *Config) PerPurchaseRegisterSince() (time.Time, bool) {
 
 // RegisterUserID 返回登记人 user_id（未配置则空）。
 func (c *Config) RegisterUserID() string { return c.FlowRegister.UserID }
+
+// AutoGuardSince 返回"流水登记单提交后自动校验"的生效时间点。
+// 未配置或格式不对返回 (zero,false)。
+func (c *Config) AutoGuardSince() (time.Time, bool) {
+	s := strings.TrimSpace(c.FlowRegister.AutoGuardSince)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
 
 // RegisterMode 归一化后的模式：auto / off / draft / notify（未配置 = auto）。
 func (c *Config) RegisterMode() string {

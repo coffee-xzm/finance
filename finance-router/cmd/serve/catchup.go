@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,9 @@ func (s *service) catchUpSweep(ctx context.Context) {
 	now := time.Now()
 	from := now.Add(-catchUpWindow)
 	queued := 0
+	// 一次扫描里 QueryInstances 可能返回重复页，PENDING 登记单要按 code 去重
+	// （否则每轮会重复入队同几张单）。
+	pendingRegisterSeen := map[string]bool{}
 	for _, a := range roles {
 		items, err := s.client.QueryInstances(ctx, feishu.InstanceQueryRequest{
 			ApprovalCode: a.Code, From: from, To: now, UserIDType: "user_id",
@@ -171,6 +175,21 @@ func (s *service) catchUpSweep(ctx context.Context) {
 					fmt.Printf("  ⟳ 补漏：流水登记 %s（%s）→ 补跑级联作废\n",
 						short(code), store.StateWord(status))
 					break
+				}
+				// ★ 2026-12-06：审批中的登记单 → 跑"提交后守卫"（金额/预填项校验
+				//   → 一致自动通过、不一致退回）。只扫建单时间 ≥ auto_guard_since 的：
+				//   上线前积压的在途单（发起人还是肖瑞帆）仍由人工收尾。
+				//   不按"已扫过"打标：申请人重新提交后状态还是 PENDING，必须能再扫到。
+				if strings.EqualFold(status, "PENDING") {
+					if since, ok := s.cfg.AutoGuardSince(); ok && it.Instance.StartTime != "" {
+						if ms, perr := strconv.ParseInt(strings.TrimSpace(it.Instance.StartTime), 10, 64); perr == nil &&
+							ms >= since.UnixMilli() && !pendingRegisterSeen[code] {
+							pendingRegisterSeen[code] = true
+							fmt.Printf("  ⟳ 补漏：流水登记 %s 审批中 → 跑提交后守卫\n", short(code))
+							break
+						}
+					}
+					continue
 				}
 				if !approved {
 					continue

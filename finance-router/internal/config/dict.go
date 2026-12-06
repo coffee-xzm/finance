@@ -306,13 +306,15 @@ func DefaultDict() Dict {
 				//   建单（approvalprobe）要用它；线上实例由 parseFieldList 按名字读。
 				"detail_image": "widget16510609389860001",
 			},
-			// 「27-流水登记」表单控件（2026-09-21 只读读到的 8 个控件）。
+			// 「27-流水登记」表单控件（2026-09-21 只读读到的 8 个控件；
+			// 2026-12-06 新增「是否走流动资金」= 第 9 个控件）。
 			RoleLedgerRegister: {
 				"date":            "widget16487160384360001", // 转账日期（date）
 				"kind":            "widget17319363822710001", // 类型（radioV2：转入/支出）
 				"transfer_amount": "widget16487160475640001", // 转账金额（amount）
 				"expense_amount":  "widget17319364514860001", // 支出金额（amount）
 				"source":          "widget17303849526100001", // 金额来源（radioV2）
+				"working_capital": "widget17917957814090001", // 是否走流动资金（radioV2：是/否）
 				"destination":     "widget17319364643930001", // 金额去向（radioV2）
 				"screenshot":      "widget16487161419060001", // 转账截图（attachmentV2）
 				"note":            "widget16487161430270001", // 备注（textarea）
@@ -366,6 +368,9 @@ func DefaultDict() Dict {
 			RoleLedgerRegister: {
 				"类型": {
 					"转入": "m3n27dc0-euksyzgrrz-0", "支出": "m3n27dc0-gpddu5bqtma-0",
+				},
+				"是否走流动资金": {
+					"是": "mv50y1b6-sf9mwndb7mb-0", "否": "mv50y1b6-nqepgbgos8-0",
 				},
 				"金额来源": {
 					"学校报销": "$i18n-m2xeg1m2-dtjfn4a6ndd-8", "竞赛经费": "m2xek5tw-pi5yii5a0s7-1",
