@@ -163,7 +163,7 @@ func remindInvoices(ctx context.Context, cfg *config.Config, c *feishu.Client, d
 		if err != nil {
 			continue
 		}
-		submitter, ageMS := pendingSubmitter(det)
+		submitter, ageMS := PendingSubmitter(det)
 		if submitter == "" {
 			continue // 不是"等提交"，而是在审批人手里
 		}
@@ -247,12 +247,12 @@ func remindRecipient(opts RemindOptions, submitter string) string {
 	return submitter
 }
 
-// pendingSubmitter 判断这张单是不是"等提交"，并给出该提交的人与实例发起时间。
+// PendingSubmitter 判断这张单是不是"等提交"，并给出该提交的人与实例发起时间。
 //
 // 判据：有一个 **PENDING 且挂在 START（节点名"提交"）** 的任务 —— 这正是
 // "退回到发起人"之后的状态（见 pipeline.createInvoiceDraft 的 rollback_to_start）。
 // 审批人手里的单子 PENDING 任务在审批节点上，不算。
-func pendingSubmitter(det *feishu.InstanceDetail) (userID string, startMS int64) {
+func PendingSubmitter(det *feishu.InstanceDetail) (userID string, startMS int64) {
 	if det == nil {
 		return "", 0
 	}

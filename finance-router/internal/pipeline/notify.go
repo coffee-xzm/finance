@@ -128,8 +128,22 @@ func RunNotify(opts NotifyOptions) error {
 	}
 
 	sender := &notify.Sender{Client: client, Recipient: recip}
-	var sent, failed int
+	var sent, failed, skippedWaiting int
 	for _, r := range targets {
+		// ★ 2026-12-08 用户口径：还停在"发起人待提交"的发票单**不算缺件** ——
+		//   那是服务代建的空单（退回到发起人），本人还没提交过材料。
+		//   此时不该给管理员发"缺件"通知；等本人重新提交、真缺材料时再通知。
+		instNo := textOf(r.Fields[cfg.Field(config.BaseReview, "instance_no")])
+		if instNo != "" {
+			if det, _, derr := client.GetInstanceDetail(ctx, instNo); derr == nil &&
+				strings.EqualFold(det.Status, "PENDING") {
+				if uid, _ := PendingSubmitter(det); uid != "" {
+					skippedWaiting++
+					fmt.Printf("  · %s 仍是发起人待提交 → 不发缺件通知\n", short(instNo))
+					continue
+				}
+			}
+		}
 		amtYuan := floatOf(r.Fields[cfg.Field(config.BaseReview, "amount")])
 		var amtCent *int64
 		if amtYuan != 0 {
@@ -139,7 +153,7 @@ func RunNotify(opts NotifyOptions) error {
 		// 私信标题用「发票号码 + 销方名称」——「物资名称」那一列已经不在表里了
 		//（新表单没有这个控件），用一张票的身份信息反而更好认。
 		n := notify.NeedManual{
-			InstanceCode: textOf(r.Fields[cfg.Field(config.BaseReview, "instance_no")]),
+			InstanceCode: instNo,
 			Slot: joinNonEmpty(
 				textOf(r.Fields[cfg.Field(config.BaseReview, "seller")]),
 				textOf(r.Fields[cfg.Field(config.BaseReview, "invoice_no")])),
@@ -174,7 +188,8 @@ func RunNotify(opts NotifyOptions) error {
 		sent++
 		fmt.Printf("  ✓ %s / %s 已通过 %s 通知\n", short(n.InstanceCode), n.Slot, used)
 	}
-	fmt.Printf("\n完成：通知 %d，失败 %d\n", sent, failed)
+	fmt.Printf("\n完成：通知 %d，失败 %d（另有 %d 条仍是发起人待提交，跳过）\n",
+		sent, failed, skippedWaiting)
 	return nil
 }
 

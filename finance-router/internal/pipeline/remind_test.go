@@ -21,7 +21,7 @@ func TestPendingSubmitter(t *testing.T) {
 			{Status: "DONE", NodeName: "审批", UserID: "u_approver"},
 		},
 	}
-	who, startMS := pendingSubmitter(det)
+	who, startMS := PendingSubmitter(det)
 	if who != "u_submitter" || startMS != 1790997691131 {
 		t.Errorf("待提交判定 = %q/%d", who, startMS)
 	}
@@ -30,16 +30,16 @@ func TestPendingSubmitter(t *testing.T) {
 	det2 := &feishu.InstanceDetail{
 		TaskList: []feishu.TaskItem{{Status: "PENDING", NodeName: "审批", UserID: "u_approver"}},
 	}
-	if who, _ := pendingSubmitter(det2); who != "" {
+	if who, _ := PendingSubmitter(det2); who != "" {
 		t.Errorf("审批中的单子不该算待提交，实际 %q", who)
 	}
 
 	// 已结束
 	det3 := &feishu.InstanceDetail{TaskList: []feishu.TaskItem{{Status: "APPROVED", NodeName: "审批"}}}
-	if who, _ := pendingSubmitter(det3); who != "" {
+	if who, _ := PendingSubmitter(det3); who != "" {
 		t.Errorf("已结束的单子不该算待提交，实际 %q", who)
 	}
-	if who, _ := pendingSubmitter(nil); who != "" {
+	if who, _ := PendingSubmitter(nil); who != "" {
 		t.Error("nil 详情应返回空")
 	}
 }

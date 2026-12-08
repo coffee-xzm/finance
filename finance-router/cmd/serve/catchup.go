@@ -256,6 +256,14 @@ func (s *service) hasUncollectedAttachments(ctx context.Context, instanceCode st
 	if err != nil {
 		return false
 	}
+	// ★ 2026-12-08：还停在"发起人待提交"（本人没重新提交）的单子不重抽 ——
+	//   代建时预填的附件不算本人提交的材料，等本人重提后指纹自然会变
+	//   （见 invoiceAwaitingApplicant；这条判据与 7 天催提交提醒共用）。
+	if strings.EqualFold(det.Status, "PENDING") {
+		if uid, _ := pipeline.PendingSubmitter(det); uid != "" {
+			return false
+		}
+	}
 	current := pipeline.FormFingerprint(ws)
 	if current == "" {
 		return false // 表单里没有附件：没什么可抽的
@@ -265,6 +273,23 @@ func (s *service) hasUncollectedAttachments(ctx context.Context, instanceCode st
 		return false // 查不到就当"抽过了"，宁可漏一次也别每 10 分钟重下一遍图
 	}
 	return pipeline.NeedReextract(stored, current)
+}
+
+// invoiceAwaitingApplicant 判断这张发票单是否还停在"发起人待提交"（服务代建后等本人补材料）。
+//
+// 判据与 7 天催提交提醒一致（pipeline.PendingSubmitter）：有 PENDING 且挂在
+// START / 「提交」节点上的任务。用于"本人还没重新提交 → 不抽取、不通知缺件"
+// （用户 2026-12-08 口径：缺件检查只针对本人重新提交过的表单）。
+func (s *service) invoiceAwaitingApplicant(ctx context.Context, instanceCode string) bool {
+	det, _, err := s.client.GetInstanceDetail(ctx, instanceCode)
+	if err != nil {
+		return false // 读不到就当"不是待提交"，走原流程（宁可照旧，也别静默吞掉真问题）
+	}
+	if !strings.EqualFold(det.Status, "PENDING") {
+		return false
+	}
+	uid, _ := pipeline.PendingSubmitter(det)
+	return uid != ""
 }
 
 // enqueue 非阻塞入队；队列满则记一次失败（下一轮补漏会重试）。

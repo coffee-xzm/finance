@@ -962,6 +962,17 @@ func (s *service) process(ctx context.Context, j job) {
 		return
 	}
 
+	// ★ 2026-12-08 用户口径：发票单是服务代建、退回到**发起人待提交**的 —— 本人还没重新
+	//   提交，表里没有他交的材料，此时不能算「缺件」，更不能给管理员发缺件通知。
+	//   等本人补齐后重新提交（事件/10 分钟补漏发现附件变化）再抽取、判定。
+	if s.invoiceAwaitingApplicant(ctx, j.InstanceCode) {
+		fmt.Printf("  · 实例 %s 仍是「发起人待提交」（本人未重新提交）→ 不抽取、不通知缺件\n",
+			short(j.InstanceCode))
+		s.processed.Add(1)
+		s.markEvent(ctx, j.EventID, store.EventAccepted, "待提交：等本人补齐后重提")
+		return
+	}
+
 	// 已经处理过（本地库里有该实例）→ 不重复下载与识别。
 	//
 	// ★ 例外（2026-10-05 修，2026-10-16 改判据）：**代建单被本人补齐后重提**。
