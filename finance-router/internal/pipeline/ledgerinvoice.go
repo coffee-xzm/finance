@@ -297,9 +297,12 @@ func clearLedgerInvoiceTask(ctx context.Context, cfg *config.Config, c *feishu.C
 		if !strings.Contains(string(row.InvoiceTask), invoiceCode) {
 			continue // 格子里不是这张单（后来的新单/人填的）→ 不动
 		}
-		empty := map[string]string{"link": "", "text": ""}
+		// ★ 清 URL 字段必须传 null：传 `{"link":"","text":""}` 会被飞书拒
+		//   （HTTP 200 code=1254068 URLFieldConvFail）——2026-12-04 发票单被撤回时，
+		//   级联作废就卡在这一步：报销核对的行删了、流水行/采购申请表的行留着，
+		//   留下"行还在、链接指向已撤单"的半截链路（实测踩到，见 2026-12-08 排查）。
 		if err := c.UpdateBitableRecord(ctx, flowBase.AppToken, tableID, rid,
-			map[string]any{header: empty}); err != nil {
+			map[string]any{header: nil}); err != nil {
 			return fmt.Errorf("清流水行 %s 的「%s」失败: %w", rid, header, err)
 		}
 		fmt.Printf("  ✓ 发票任务 %s 已撤销 → 清掉流水行 %s 的「关联发票任务」\n",
