@@ -318,8 +318,23 @@ func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 		fmt.Printf("对账：近 %d 天「27发票收集」%d 个实例\n", days, len(items))
 	}
 
-	approved, fixed, skipped := 0, 0, 0
+	// ★ 2026-12-12：预读一次收支表，用来跳过"进度早已是已通过"的行。
+	//   为什么必须跳过：DB 直连映射（invoice_item→流水行）不经过 pickLedgerBySerial 的
+	//   done 过滤，旧逻辑每小时都会把已通过的行重复 PATCH 一遍；一旦实例列表出现重复
+	//   （飞书分页 bug），写量被放大 100 倍 —— 这正是 12 月初 API 用量暴涨的主因之一。
+	ledgerByID, lerr := ledgerRowsByID(ctx, cfg, client)
+	if lerr != nil {
+		return fmt.Errorf("读收支表（进度对账）: %w", lerr)
+	}
+	done := cfg.Dict.Rules.InvoiceProgressDone
+
+	approved, fixed, skipped, already := 0, 0, 0, 0
+	seenCodes := map[string]bool{}
 	for _, it := range items {
+		if it.Instance.Code == "" || seenCodes[it.Instance.Code] {
+			continue // 防御：分页异常时同一实例可能重复返回
+		}
+		seenCodes[it.Instance.Code] = true
 		if !strings.EqualFold(it.Instance.Status, "APPROVED") &&
 			store.StateWord(it.Instance.Status) != "已通过" {
 			continue
@@ -330,34 +345,48 @@ func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 			fmt.Printf("  ⚠ %s 解析失败: %v\n", short(it.Instance.Code), err)
 			continue
 		}
-		wrote := 0
-		if plan == nil || len(plan.Rows) == 0 {
-			skipped++
-		} else if opts.DryRun {
-			fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
-				it.Instance.SerialID, short(it.Instance.Code), len(plan.Rows), strings.Join(plan.Rows, ","))
-			fixed += len(plan.Rows)
-		} else {
-			fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
-				it.Instance.SerialID, short(it.Instance.Code), len(plan.Rows), strings.Join(plan.Rows, ","))
-			base, _ := cfg.Base(config.BaseFlow)
-			header := cfg.Field("ledger", "invoice_progress")
-			done := cfg.Dict.Rules.InvoiceProgressDone
+		var need []string
+		if plan != nil {
 			for _, rid := range plan.Rows {
-				if err := client.UpdateBitableRecord(ctx, base.AppToken,
-					cfg.Table(config.BaseFlow, "ledger"), rid,
-					map[string]any{header: done}); err != nil {
-					fmt.Printf("    ✗ %s: %v\n", rid, err)
-					continue
+				if row, ok := ledgerByID[rid]; ok && done != "" && row.Progress == done {
+					continue // 已经是「已通过」，不用再写
 				}
-				fixed++
-				wrote++
+				need = append(need, rid)
 			}
+		}
+		if len(need) == 0 {
+			if plan != nil && len(plan.Rows) > 0 {
+				already++
+			} else {
+				skipped++
+			}
+			continue
+		}
+		if opts.DryRun {
+			fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
+				it.Instance.SerialID, short(it.Instance.Code), len(need), strings.Join(need, ","))
+			fixed += len(need)
+			continue
+		}
+		fmt.Printf("  → %s（%s）应写 %d 行：%s\n",
+			it.Instance.SerialID, short(it.Instance.Code), len(need), strings.Join(need, ","))
+		wrote := 0
+		base, _ := cfg.Base(config.BaseFlow)
+		header := cfg.Field("ledger", "invoice_progress")
+		for _, rid := range need {
+			if err := client.UpdateBitableRecord(ctx, base.AppToken,
+				cfg.Table(config.BaseFlow, "ledger"), rid,
+				map[string]any{header: done}); err != nil {
+				fmt.Printf("    ✗ %s: %v\n", rid, err)
+				continue
+			}
+			fixed++
+			wrote++
 		}
 		// ★ 2026-11-09：顺手把发票任务单号写进流水行「🔗 关联发票任务」（幂等，格子里有就跳过）。
 		//   quiet（每晚自动对账）只在"这次确实补了进度"时做，避免每天把整表翻一遍；
 		//   历史上"进度早写对、附件一直空"的行由一次性回填（cmd/ledger-invoice）负责。
-		if !opts.DryRun && (wrote > 0 || !opts.Quiet) {
+		if wrote > 0 || !opts.Quiet {
 			if res, ferr := fillLedgerInvoiceTask(ctx, cfg, client, db, it.Instance.Code, false); ferr != nil {
 				fmt.Printf("    ⚠ 转存发票附件失败: %v\n", ferr)
 			} else if res.Filled > 0 {
@@ -366,8 +395,8 @@ func syncInvoiceProgress(ctx context.Context, opts SyncInvoiceProgressOptions) e
 		}
 	}
 	if !opts.Quiet || fixed > 0 {
-		fmt.Printf("对账：已通过实例 %d 个 → 补写流水行 %d 个（解析不到对应行的 %d 个）\n",
-			approved, fixed, skipped)
+		fmt.Printf("对账：已通过实例 %d 个 → 补写流水行 %d 个（已是最新 %d 个，解析不到对应行 %d 个）\n",
+			approved, fixed, already, skipped)
 	}
 	if opts.DryRun {
 		fmt.Println("（dry-run：没有写表）")

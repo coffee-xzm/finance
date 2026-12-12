@@ -330,9 +330,13 @@ type instanceQueryData struct {
 // 每条返回值都带 approval.code + approval.name —— 这正是我们用来"发现租户里到底
 // 有哪些审批表单"的依据（因为 tenant token 没有列举定义的接口）。
 func (c *Client) QueryInstances(ctx context.Context, req InstanceQueryRequest) ([]InstanceSearchItem, error) {
-	var out []InstanceSearchItem
-	pageToken := ""
-	for page := 0; page < 100; page++ {
+	// ★ 2026-12-12 关键修复（API 用量暴涨的根因）：page_token 必须放在 **query** 里，
+	//   原来放在 POST body —— 飞书忽略 body 里的 page_token，第 2 页起一直返回第 1 页
+	//   并原样带回同一个 token。结果：**结果集超过 100 条时**，这里会循环到 100 页上限，
+	//   每次查询产生 100 次 API 调用、返回 1 万条重复实例；调用方（尤其每小时一次的
+	//   发票进度对账）再把重复实例一遍遍写回表格 → 12 月初 API 用量从 15 万/月涨到 90 万+。
+	//   实测：改成 query 参数后 179 条结果 = 2 页、179 条无重复。
+	return queryInstancesPaginated(func(pageToken string) (instancePage, error) {
 		body := map[string]any{}
 		if req.UserID != "" {
 			body["user_id"] = req.UserID
@@ -347,9 +351,6 @@ func (c *Client) QueryInstances(ctx context.Context, req InstanceQueryRequest) (
 			body["instance_start_time_from"] = fmt.Sprint(req.From.UnixMilli())
 			body["instance_start_time_to"] = fmt.Sprint(req.To.UnixMilli())
 		}
-		if pageToken != "" {
-			body["page_token"] = pageToken
-		}
 		body["page_size"] = 100
 
 		q := url.Values{}
@@ -357,20 +358,70 @@ func (c *Client) QueryInstances(ctx context.Context, req InstanceQueryRequest) (
 		if req.UserIDType != "" {
 			q.Set("user_id_type", req.UserIDType)
 		}
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		}
 		data, err := c.post(ctx,
 			"/approval/v4/instances/query?"+q.Encode(), body)
 		if err != nil {
-			return nil, err
+			return instancePage{}, err
 		}
 		var d instanceQueryData
 		if err := json.Unmarshal(data, &d); err != nil {
-			return nil, fmt.Errorf("解析实例列表: %w", err)
+			return instancePage{}, fmt.Errorf("解析实例列表: %w", err)
 		}
-		out = append(out, d.InstanceList...)
-		if !d.HasMore || d.PageToken == "" {
+		return instancePage{Items: d.InstanceList, Total: d.Count,
+			HasMore: d.HasMore, PageToken: d.PageToken}, nil
+	})
+}
+
+// instancePage 是实例查询返回的一页（抽出来便于单测分页/去重逻辑）。
+type instancePage struct {
+	Items     []InstanceSearchItem
+	Total     int
+	HasMore   bool
+	PageToken string
+}
+
+// queryInstancesPaginated 按页取完全部实例：**按 instance code 去重**，
+// 并对"page_token 不前进 / 整页都是重复"做兜底 —— 飞书历史上在单窗口结果
+// 超过 100 条时出现过这个 bug（第 2 页起重复返回第 1 页），不兜底会打满
+// 100 页上限（= 100 次 API 调用 + 1 万条重复数据，2026-12 月初的用量暴涨）。
+func queryInstancesPaginated(fetch func(pageToken string) (instancePage, error)) ([]InstanceSearchItem, error) {
+	var out []InstanceSearchItem
+	seen := map[string]bool{}
+	token := ""
+	total := 0
+	for page := 0; page < 100; page++ {
+		p, err := fetch(token)
+		if err != nil {
+			return nil, err
+		}
+		total = p.Total
+		added := 0
+		for _, it := range p.Items {
+			code := it.Instance.Code
+			if code != "" {
+				if seen[code] {
+					continue
+				}
+				seen[code] = true
+			}
+			out = append(out, it)
+			added++
+		}
+		if !p.HasMore || p.PageToken == "" {
 			break
 		}
-		pageToken = d.PageToken
+		if added == 0 {
+			fmt.Printf("  ⚠ 实例查询分页异常：第 %d 页没有新增（共 %d 条），停止翻页\n",
+				page+1, total)
+			break
+		}
+		token = p.PageToken
+	}
+	if total > 0 && len(out) < total {
+		fmt.Printf("  ⚠ 实例查询只拿到 %d/%d 条（分页异常，可能有遗漏）\n", len(out), total)
 	}
 	return out, nil
 }
