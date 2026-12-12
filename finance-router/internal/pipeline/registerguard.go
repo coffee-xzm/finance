@@ -53,7 +53,7 @@ var guardCST = time.FixedZone("UTC+8", 8*3600)
 //
 // 调用点：
 //   - 常驻服务收到登记单的审批任务/实例事件时；
-//   - 10 分钟补漏扫描（兜住事件丢失）；
+//   - 补漏扫描（默认每 2 天一次，兜住事件丢失）；
 //   - 手动排错：cmd/flowregister -guard <实例code> [-dry-run]。
 func GuardPurchaseRegister(ctx context.Context, opts RegisterGuardOptions) error {
 	cfgPath := opts.CfgPath
@@ -366,7 +366,7 @@ func guardNotify(ctx context.Context, cfg *config.Config, client *feishu.Client,
 func guardLog(format string, args ...any) { fmt.Printf(format, args...) }
 
 // guardQuiet 打印"跳过"类信息：只有 dry-run（人工排错）时才输出 ——
-// 常驻服务每 10 分钟会扫一遍，全部打印会把日志刷满。
+// 常驻服务每次补漏（默认每 2 天）都会扫一遍，全部打印会把日志刷满。
 func guardQuiet(dryRun bool, format string, args ...any) {
 	if dryRun {
 		fmt.Printf(format, args...)

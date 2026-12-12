@@ -5,7 +5,9 @@
 // 通过的采购单 `529A9208` 因为当时本机没有服务在跑，流水行 / 采购申请表 /
 // 代建发票单**一个都没生成**，而且事后没有任何机制会去补。
 //
-// 所以：启动时先扫一遍，此后每 10 分钟扫一遍，按**幂等锚点**判断"该做还没做"。
+// 所以：启动时先看"距上次补漏够不够 catchUpInterval"，此后每小时看一次是否到点；
+// 到点才扫，按**幂等锚点**判断"该做还没做"。节拍存本地库（TaskLastRun "catchup"），
+// 重启不重置 —— 否则机器人每天 07:00 的重启会把补漏变成一天一次。
 package main
 
 import (
@@ -22,7 +24,7 @@ import (
 	"github.com/coffee/finance-router/internal/store"
 )
 
-// sweepSeen 记"已经入队处理过的终态实例"，避免每 10 分钟重复入队、刷日志。
+// sweepSeen 记"已经入队处理过的终态实例"，避免每轮重复入队、刷日志。
 //
 // 只对**终态**打标（已通过 / 已拒绝 / 已剔除）：这些状态不会再变，
 // 忘了也不会漏；而"表单附件变过、还没重抽"这种**不打标**，
@@ -48,21 +50,54 @@ const (
 	// catchUpWindow 每轮回看多久。断电/断网一般不超过这个量级；
 	// 更久以前的历史用人工补跑（cmd/purchase / cmd/reviewflow）。
 	catchUpWindow = 72 * time.Hour
-	// catchUpInterval 扫描间隔，与机器人守护脚本的 10 分钟节拍一致。
-	catchUpInterval = 10 * time.Minute
+	// catchUpInterval 补漏扫描间隔。
+	//
+	// ★ 2026-12-12 用户口径：「补漏两天一次都行」——事件长连接是主链路，补漏只是
+	// 断网/停机期间的兜底；原来 10 分钟一次，一天光补漏就有一万多 API 调用。
+	// 注意：节拍存在本地库，重启不重置（机器人每天 07:00 重启，否则会变成一天一次）。
+	catchUpInterval = 48 * time.Hour
+	// catchUpCheckEvery 多久检查一次"到点没有"（只读本地库，不产生 API 调用）。
+	catchUpCheckEvery = time.Hour
 )
 
-// catchUpLoop 启动时立刻补漏一次，此后每 catchUpInterval 一次。
+// catchUpDue 判断补漏是否到点（抽出来便于单测）。
+func catchUpDue(last, now time.Time, interval time.Duration) bool {
+	if last.IsZero() {
+		return true // 从没跑过 → 立刻扫一次
+	}
+	return !now.Before(last.Add(interval))
+}
+
+// catchUpLoop 启动时检查是否到点，此后每小时检查一次；到点才扫。
 func (s *service) catchUpLoop(ctx context.Context) {
-	s.catchUpSweep(ctx)
-	t := time.NewTicker(catchUpInterval)
+	due := func() bool {
+		last, err := s.db.TaskLastRun(ctx, "catchup")
+		if err != nil {
+			fmt.Printf("  ⚠ 读补漏节拍失败: %v\n", err)
+			return false
+		}
+		return catchUpDue(last, time.Now(), catchUpInterval)
+	}
+	run := func() {
+		if !due() {
+			return
+		}
+		if s.catchUpSweep(ctx) {
+			// 扫完（各审批定义都查成功）才记节拍；失败的话下一小时再试。
+			_ = s.db.SetTaskLastRun(ctx, "catchup", "sweep ok")
+		} else {
+			fmt.Println("  ⚠ 补漏扫描未完全成功（一小时后重试）")
+		}
+	}
+	run()
+	t := time.NewTicker(catchUpCheckEvery)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.catchUpSweep(ctx)
+			run()
 		}
 	}
 }
@@ -77,11 +112,15 @@ func (s *service) catchUpLoop(ctx context.Context) {
 //	      （覆盖两种漏法：离线期间本人补齐并提交；代建空单被本人补齐后重提）。
 //
 // 只入队、不直接处理：worker 是单实例串行的（manifest.jsonl 整体重写 + 飞书同表禁并发写）。
-func (s *service) catchUpSweep(ctx context.Context) {
+//
+// 返回 false 表示至少有一个审批定义的实例列表没查到（网络/权限问题）——
+// 调用方据此决定"这轮不算补漏完成、不记节拍"。
+func (s *service) catchUpSweep(ctx context.Context) bool {
 	roles := s.approvalRoles()
 	if len(roles) == 0 {
-		return
+		return true // 没配审批定义 = 没什么可补的
 	}
+	ok := true
 	now := time.Now()
 	from := now.Add(-catchUpWindow)
 	queued := 0
@@ -94,6 +133,7 @@ func (s *service) catchUpSweep(ctx context.Context) {
 		})
 		if err != nil {
 			// 扫描失败不能影响服务本身（可能就是刚断网）：下一轮再试。
+			ok = false
 			fmt.Printf("  ⚠ 补漏扫描 [%s] 失败（下一轮重试）: %v\n", a.Role, err)
 			continue
 		}
@@ -133,7 +173,7 @@ func (s *service) catchUpSweep(ctx context.Context) {
 					// 幂等锚点：处理过就别再碰。**例外**：上次"建单失败"
 					// （draft_state=failed，多为网络/表单瞬时报错）要重试；
 					// 但 blocked（单建出来了、退回失败 = 审批定义问题）**不自动重试**，
-					// 否则每 10 分钟就多建一张作废单，等人工改完定义手动补跑。
+					// 否则每轮就多建一张作废单，等人工改完定义手动补跑。
 					if prev.DraftState != "failed" {
 						continue
 					}
@@ -233,6 +273,7 @@ func (s *service) catchUpSweep(ctx context.Context) {
 	if queued > 0 {
 		fmt.Printf("  ⟳ 补漏扫描完成：入队 %d 个实例\n", queued)
 	}
+	return ok
 }
 
 // hasUncollectedAttachments 判断某张发票单值不值得重新抽取：
@@ -270,7 +311,7 @@ func (s *service) hasUncollectedAttachments(ctx context.Context, instanceCode st
 	}
 	stored, _, err := s.db.FormFingerprintOf(ctx, instanceCode)
 	if err != nil {
-		return false // 查不到就当"抽过了"，宁可漏一次也别每 10 分钟重下一遍图
+		return false // 查不到就当"抽过了"，宁可漏一次也别每轮重下一遍图
 	}
 	return pipeline.NeedReextract(stored, current)
 }
